@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +24,8 @@ import (
 func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
 	t.Setenv("APP_ENV", "testing")
 	t.Setenv("APP_KEY", "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=")
-	t.Setenv("DATABASE_URL", "sqlite:"+t.TempDir()+"/app.sqlite")
+	databasePath := t.TempDir() + "/app.sqlite"
+	t.Setenv("DATABASE_URL", "sqlite:"+databasePath)
 	t.Setenv("SESSION_DRIVER", "memory")
 	t.Setenv("CACHE_STORE", "memory")
 	t.Setenv("QUEUE_CONNECTION", "sync")
@@ -44,6 +46,10 @@ func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
 	t.Setenv("APP_REGISTRY_STORAGE_PATH", t.TempDir())
 	t.Setenv("APP_REGISTRY_HTTP_SECRET", "test-secret-at-least-32-bytes-long")
 	t.Setenv("APP_PUBLIC_ORIGIN", fmt.Sprintf("https://localhost:%d", port))
+	opaqueToken, err := registry.IssueOpaqueFixture(databasePath, "fixture-user", "repository:fixture:pull", time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
 	caddyfile := fmt.Sprintf(`{
 	auto_https disable_redirects
 }
@@ -91,9 +97,9 @@ localhost:%d {
 	}
 	defer response.Body.Close()
 
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode != http.StatusUnauthorized {
 		body, _ := io.ReadAll(response.Body)
-		t.Fatalf("unexpected status: got %d, want %d, location %q, headers %v, body %q", response.StatusCode, http.StatusOK, response.Header.Get("Location"), response.Header, body)
+		t.Fatalf("unexpected status: got %d, want %d, location %q, headers %v, body %q", response.StatusCode, http.StatusUnauthorized, response.Header.Get("Location"), response.Header, body)
 	}
 	if got := response.Header.Get("Docker-Distribution-Api-Version"); got != "registry/2.0" {
 		t.Fatalf("unexpected registry API header: got %q", got)
@@ -101,9 +107,28 @@ localhost:%d {
 	if got := response.Header.Get("Set-Cookie"); got != "" {
 		t.Fatalf("registry response unexpectedly set a browser cookie: %q", got)
 	}
+	if got := response.Header.Get("WWW-Authenticate"); !strings.HasPrefix(got, `Bearer realm="https://`) || !strings.HasSuffix(got, `/api/token",service="registry"`) {
+		t.Fatalf("unexpected registry challenge: %q", got)
+	}
 	response.Body.Close()
 
-	request, err := http.NewRequest(http.MethodPost, fmt.Sprintf("https://localhost:%d/v2/", port), nil)
+	request, err := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:%d/v2/", port), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+opaqueToken)
+	response, err = client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		t.Fatalf("opaque fixture bearer was not authorized through HTTPS: status=%d body=%q", response.StatusCode, body)
+	}
+	response.Body.Close()
+
+	request, err = http.NewRequest(http.MethodPost, fmt.Sprintf("https://localhost:%d/v2/", port), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,8 +137,8 @@ localhost:%d {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("registry POST was not dispatched to Distribution: got %d", response.StatusCode)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("registry POST did not require registry authorization: got %d", response.StatusCode)
 	}
 	if got := response.Header.Get("Set-Cookie"); got != "" {
 		t.Fatalf("registry request unexpectedly set a browser cookie: %q", got)

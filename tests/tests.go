@@ -10,16 +10,18 @@ import (
 )
 
 func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
+	databasePath := filepath.Join(t.TempDir(), "application.sqlite")
 	t.Setenv("APP_REGISTRY_STORAGE_PATH", t.TempDir())
 	t.Setenv("APP_REGISTRY_HTTP_SECRET", "test-registry-secret-at-least-32-bytes")
 	t.Setenv("APP_PUBLIC_ORIGIN", "https://registry.test")
+	t.Setenv("DATABASE_URL", "sqlite:"+databasePath)
 
 	with = append([]laraveltest.Option{
 		laraveltest.Env(map[string]string{
 			"APP_ENV":              "testing",
 			"APP_DEBUG":            "true",
 			"APP_KEY":              "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
-			"DATABASE_URL":         "sqlite:" + filepath.Join(t.TempDir(), "application.sqlite"),
+			"DATABASE_URL":         "sqlite:" + databasePath,
 			"BCRYPT_ROUNDS":        "4",
 			"BROADCAST_CONNECTION": "discard",
 			"CACHE_STORE":          "memory",

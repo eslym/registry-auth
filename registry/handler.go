@@ -11,10 +11,24 @@ import (
 	"sync"
 
 	"github.com/distribution/distribution/v3/configuration"
+	"github.com/distribution/distribution/v3/registry/auth"
 	"github.com/distribution/distribution/v3/registry/handlers"
 	_ "github.com/distribution/distribution/v3/registry/storage/driver/filesystem"
 	_ "github.com/distribution/distribution/v3/registry/storage/driver/s3-aws"
 )
+
+func init() {
+	if err := auth.Register("opaque", func(options map[string]any) (auth.AccessController, error) {
+		path, _ := options["database"].(string)
+		realm, _ := options["realm"].(string)
+		if path == "" || realm == "" {
+			return nil, fmt.Errorf("opaque auth requires database and realm")
+		}
+		return openOpaqueController(path, realm)
+	}); err != nil {
+		panic(err)
+	}
+}
 
 type Handler struct {
 	app          *handlers.App
@@ -23,7 +37,7 @@ type Handler struct {
 }
 
 var (
-	once        sync.Once
+	instanceMu  sync.Mutex
 	instance    *Handler
 	instanceErr error
 )
@@ -63,23 +77,34 @@ http:
 	if externalURL != "" {
 		config.HTTP.Host = externalURL
 	}
+	dbURL := os.Getenv("DATABASE_URL")
+	dbPath := strings.TrimPrefix(dbURL, "sqlite:")
+	if dbPath == "" {
+		return nil, fmt.Errorf("DATABASE_URL must identify the SQLite application database")
+	}
+	realm, err := url.JoinPath(externalURL, "/api/token")
+	if err != nil {
+		return nil, fmt.Errorf("configure registry token realm: %w", err)
+	}
+	config.Auth = configuration.Auth{"opaque": configuration.Parameters{"database": dbPath, "realm": realm}}
 
 	return &Handler{app: handlers.NewApp(context.Background(), config)}, nil
 }
 
 func MustFromEnvironment() *Handler {
-	once.Do(func() {
-		instance, instanceErr = New(
-			os.Getenv("APP_REGISTRY_STORAGE_PATH"),
-			os.Getenv("APP_REGISTRY_HTTP_SECRET"),
-			os.Getenv("APP_PUBLIC_ORIGIN"),
-		)
-	})
-	if instanceErr != nil {
-		panic(fmt.Errorf("configure embedded registry: %w", instanceErr))
+	handler, err := New(
+		os.Getenv("APP_REGISTRY_STORAGE_PATH"),
+		os.Getenv("APP_REGISTRY_HTTP_SECRET"),
+		os.Getenv("APP_PUBLIC_ORIGIN"),
+	)
+	if err != nil {
+		panic(fmt.Errorf("configure embedded registry: %w", err))
 	}
 
-	return instance
+	instanceMu.Lock()
+	instance, instanceErr = handler, nil
+	instanceMu.Unlock()
+	return handler
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +132,8 @@ func (h *Handler) Close() error {
 }
 
 func Shutdown() error {
+	instanceMu.Lock()
+	defer instanceMu.Unlock()
 	if instance == nil {
 		return nil
 	}
