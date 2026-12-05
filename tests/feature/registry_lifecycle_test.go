@@ -1,0 +1,195 @@
+package feature_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRegistryTokenExpiryUsesApplicationClockOverHTTPS(t *testing.T) {
+	app := newHTTPSApplication(t)
+	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	app.clock.TravelTo(now)
+	seedPATFixture(t, app.databasePath, "short-lived", "secret", "subject", "repository:fixture:pull", now.Add(time.Minute))
+	issue := func(id string) *http.Response {
+		request, _ := http.NewRequest("GET", app.origin+"/api/token?service=registry&scope=repository:fixture:pull", nil)
+		request.SetBasicAuth(id, "secret")
+		response, err := app.http.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	response := issue("short-lived")
+	var issued struct {
+		Token     string `json:"token"`
+		ExpiresIn int    `json:"expires_in"`
+		IssuedAt  string `json:"issued_at"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&issued); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || issued.ExpiresIn != 60 || issued.IssuedAt != "2030-01-02T03:04:05Z" {
+		t.Fatalf("incorrect deterministic parent-bounded issuance: status=%d issued=%+v", response.StatusCode, issued)
+	}
+	probe := func(want int) {
+		request, _ := http.NewRequest("GET", app.origin+"/v2/", nil)
+		request.Header.Set("Authorization", "Bearer "+issued.Token)
+		response, err := app.http.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != want {
+			t.Fatalf("probe at controlled time: got %d want %d", response.StatusCode, want)
+		}
+	}
+	app.clock.TravelTo(now.Add(59 * time.Second))
+	probe(http.StatusOK)
+	app.clock.TravelTo(now.Add(time.Minute))
+	probe(http.StatusUnauthorized)
+	response = issue("short-lived")
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatal("expired parent issued another bearer")
+	}
+	seedPATFixture(t, app.databasePath, "long-lived", "secret", "subject", "repository:fixture:pull", now.Add(time.Hour))
+	app.clock.TravelTo(now)
+	response = issue("long-lived")
+	if err := json.NewDecoder(response.Body).Decode(&issued); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || issued.ExpiresIn != 300 {
+		t.Fatalf("incorrect default bearer lifetime: status=%d expires_in=%d", response.StatusCode, issued.ExpiresIn)
+	}
+	app.clock.TravelTo(now.Add(299 * time.Second))
+	probe(http.StatusOK)
+	app.clock.TravelTo(now.Add(5 * time.Minute))
+	probe(http.StatusUnauthorized)
+	response = issue("long-lived")
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatal("unexpired parent could not renew expired bearer")
+	}
+}
+
+func TestRegistryProcessReloadAndShutdown(t *testing.T) {
+	process := newRegistryProcess(t)
+	seedPATFixture(t, filepath.Join(process.root, "app.sqlite"), "process-pat", "never-log-this-pat", "subject", "repository:fixture:pull", time.Now().Add(time.Hour))
+	process.start()
+	process.waitHealthy()
+	for range 3 {
+		process.reload()
+		process.waitHealthy()
+		assertHTTPStatus(t, process.client, process.origin+"/v2/", http.StatusUnauthorized)
+	}
+	request, _ := http.NewRequest("GET", process.origin+"/api/token?"+url.Values{"service": {"registry"}}.Encode(), nil)
+	request.SetBasicAuth("process-pat", "never-log-this-pat")
+	response, err := process.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issued struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&issued); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if issued.Token == "" {
+		t.Fatal("process token issuance failed")
+	}
+	process.stop()
+	logs := process.logs()
+	if strings.Count(logs, "registry owner started") != 1 || strings.Count(logs, "registry owner stopped") != 1 {
+		t.Fatalf("reload duplicated or leaked a registry owner:\n%s", logs)
+	}
+	if strings.Count(logs, "Laravel application closed") != 4 {
+		t.Fatalf("Laravel generations were not all closed:\n%s", logs)
+	}
+	if strings.Contains(logs, "never-log-this-pat") || strings.Contains(logs, issued.Token) {
+		t.Fatal("operational logs leaked reusable credentials")
+	}
+	// The same persistence can be reopened after supported shutdown.
+	process.start()
+	process.waitHealthy()
+	process.stop()
+}
+
+func TestRegistryStartupRejectsInvalidStorageSettings(t *testing.T) {
+	process := newRegistryProcess(t)
+	for _, scenario := range []struct {
+		name    string
+		env     []string
+		message string
+	}{
+		{"unknown backend", []string{"APP_REGISTRY_STORAGE=unknown"}, "storage must be filesystem or s3"},
+		{"short HTTP secret", []string{"APP_REGISTRY_HTTP_SECRET=short"}, "secret must contain at least 32 bytes"},
+		{"unsafe public origin", []string{"APP_PUBLIC_ORIGIN=http://localhost"}, "external URL must be an HTTPS origin"},
+		{"incomplete S3", []string{"APP_REGISTRY_STORAGE=s3", "APP_REGISTRY_S3_BUCKET=", "APP_REGISTRY_S3_REGION="}, "S3 bucket and region are required"},
+		{"unsafe S3 endpoint", []string{"APP_REGISTRY_STORAGE=s3", "APP_REGISTRY_S3_BUCKET=fixture", "APP_REGISTRY_S3_REGION=us-east-1", "APP_REGISTRY_S3_ENDPOINT=http://example.com"}, "S3 endpoint must be an HTTPS URL"},
+		{"incomplete S3 credentials", []string{"APP_REGISTRY_STORAGE=s3", "APP_REGISTRY_S3_BUCKET=fixture", "APP_REGISTRY_S3_REGION=us-east-1", "APP_REGISTRY_S3_ACCESS_KEY=only-one", "APP_REGISTRY_S3_SECRET_KEY="}, "keys must be provided together"},
+		{"shared persistence boundary", []string{"APP_REGISTRY_STORAGE_PATH=" + process.root}, "database must be separate"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			process.start(scenario.env...)
+			select {
+			case err := <-process.done:
+				if err == nil {
+					t.Fatal("unsafe configuration started successfully")
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatal("unsafe startup did not fail promptly")
+			}
+			_ = process.log.Close()
+			process.command = nil
+			if !strings.Contains(process.logs(), scenario.message) {
+				t.Fatalf("missing actionable startup error:\n%s", process.logs())
+			}
+		})
+	}
+	process.start()
+	process.waitHealthy()
+	process.stop()
+	t.Run("configured S3 driver constructs without local filesystem settings", func(t *testing.T) {
+		process.start("APP_REGISTRY_STORAGE=s3", "APP_REGISTRY_STORAGE_PATH=",
+			"APP_REGISTRY_S3_BUCKET=configuration-fixture", "APP_REGISTRY_S3_REGION=us-east-1",
+			"APP_REGISTRY_S3_ACCESS_KEY=fixture", "APP_REGISTRY_S3_SECRET_KEY=fixture")
+		process.waitHealthy()
+		assertHTTPStatus(t, process.client, process.origin+"/v2/", http.StatusUnauthorized)
+		process.stop()
+		if !strings.Contains(process.logs(), "registry owner started storage=s3") {
+			t.Fatalf("S3 backend was not selected:\n%s", process.logs())
+		}
+	})
+	t.Run("later provisioning failure releases acquired resources", func(t *testing.T) {
+		process.configPath = filepath.Join(process.root, "failure.json")
+		config := `{"admin":{"listen":` + fmt.Sprintf("%q", process.admin) + `},"apps":{"http":{"servers":{"failure":{"listen":[":0"],"routes":[{"handle":[{"handler":"laravel"},{"handler":"encode","encodings":{"not_registered":{}}}]}]}}}}}`
+		if err := os.WriteFile(process.configPath, []byte(config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		process.start()
+		select {
+		case err := <-process.done:
+			if err == nil {
+				t.Fatal("expected later provisioning error")
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatal("failed provisioning did not stop")
+		}
+		_ = process.log.Close()
+		process.command = nil
+		logs := process.logs()
+		if strings.Count(logs, "registry owner started") != 1 || strings.Count(logs, "registry owner stopped") != 1 || strings.Count(logs, "Laravel application closed") != 1 {
+			t.Fatalf("provisioning failure leaked application resources:\n%s", logs)
+		}
+	})
+}

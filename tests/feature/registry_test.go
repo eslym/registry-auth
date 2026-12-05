@@ -1,36 +1,55 @@
 package feature_test
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/caddyconfig"
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
-	"github.com/devhammed/caddy-laravel"
-	laravel "go.laravel.com"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	_ "modernc.org/sqlite"
 
 	"app/bootstrap"
-	"app/registry"
+	"app/database/migrations"
 )
 
 func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
+	caddyRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(caddyRoot, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(caddyRoot, "data"))
+	// Caddy initializes this exported path before test environment overrides.
+	autosavePath := caddy.ConfigAutosavePath
+	caddy.ConfigAutosavePath = filepath.Join(caddy.AppConfigDir(), "autosave.json")
+	t.Cleanup(func() { caddy.ConfigAutosavePath = autosavePath })
 	t.Setenv("APP_ENV", "testing")
 	t.Setenv("APP_KEY", "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=")
-	t.Setenv("DATABASE_URL", "sqlite:"+t.TempDir()+"/app.sqlite")
+	databasePath := t.TempDir() + "/app.sqlite"
+	t.Setenv("DATABASE_URL", "sqlite:"+databasePath)
 	t.Setenv("SESSION_DRIVER", "memory")
 	t.Setenv("CACHE_STORE", "memory")
 	t.Setenv("QUEUE_CONNECTION", "sync")
 
-	caddylaravel.SetOptionsFactory(func() laravel.Options {
-		return bootstrap.Options()
-	})
+	bootstrap.ConfigureCaddy()
+	migrateRegistryFixture(t, databasePath)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -44,14 +63,22 @@ func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
 	t.Setenv("APP_REGISTRY_STORAGE_PATH", t.TempDir())
 	t.Setenv("APP_REGISTRY_HTTP_SECRET", "test-secret-at-least-32-bytes-long")
 	t.Setenv("APP_PUBLIC_ORIGIN", fmt.Sprintf("https://localhost:%d", port))
+	seedPATFixture(t, databasePath, "fixture-pat", "fixture-secret", "fixture-user", "repository:fixture:pull", time.Now().Add(time.Hour))
+	seedPATFixture(t, databasePath, "docker-pat", "docker-secret", "docker-user", "repository:docker-fixture:pull,push", time.Now().Add(time.Hour))
 	caddyfile := fmt.Sprintf(`{
+	admin 127.0.0.1:0
+	persist_config off
+	skip_install_trust
 	auto_https disable_redirects
+	storage file_system {
+		root %q
+	}
 }
 
 localhost:%d {
 	tls internal
 	laravel
-}`, port)
+}`, filepath.Join(caddyRoot, "data", "caddy"), port)
 	adapter := caddyconfig.GetAdapter("caddyfile")
 	if adapter == nil {
 		t.Fatal("Caddyfile adapter is not registered")
@@ -66,7 +93,6 @@ localhost:%d {
 	}
 	t.Cleanup(func() {
 		_ = caddy.Stop()
-		_ = registry.Shutdown()
 	})
 
 	client := &http.Client{
@@ -91,9 +117,9 @@ localhost:%d {
 	}
 	defer response.Body.Close()
 
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode != http.StatusUnauthorized {
 		body, _ := io.ReadAll(response.Body)
-		t.Fatalf("unexpected status: got %d, want %d, location %q, headers %v, body %q", response.StatusCode, http.StatusOK, response.Header.Get("Location"), response.Header, body)
+		t.Fatalf("unexpected status: got %d, want %d, location %q, headers %v, body %q", response.StatusCode, http.StatusUnauthorized, response.Header.Get("Location"), response.Header, body)
 	}
 	if got := response.Header.Get("Docker-Distribution-Api-Version"); got != "registry/2.0" {
 		t.Fatalf("unexpected registry API header: got %q", got)
@@ -101,9 +127,178 @@ localhost:%d {
 	if got := response.Header.Get("Set-Cookie"); got != "" {
 		t.Fatalf("registry response unexpectedly set a browser cookie: %q", got)
 	}
+	if got := response.Header.Get("WWW-Authenticate"); !strings.HasPrefix(got, `Bearer realm="https://`) || !strings.HasSuffix(got, `/api/token",service="registry"`) {
+		t.Fatalf("unexpected registry challenge: %q", got)
+	}
 	response.Body.Close()
 
-	request, err := http.NewRequest(http.MethodPost, fmt.Sprintf("https://localhost:%d/v2/", port), nil)
+	tokenRequest, err := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:%d/api/token?service=registry&scope=repository:fixture:pull&offline_token=true", port), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenRequest.SetBasicAuth("fixture-pat", "fixture-secret")
+	response, err = client.Do(tokenRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tokenResponse struct {
+		Token       string `json:"token"`
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+		Refresh     string `json:"refresh_token"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&tokenResponse); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || tokenResponse.Token == "" || tokenResponse.Token != tokenResponse.AccessToken || tokenResponse.ExpiresIn <= 0 || tokenResponse.Refresh != "" {
+		t.Fatalf("unexpected token response: status=%d response=%+v", response.StatusCode, tokenResponse)
+	}
+	if len(tokenResponse.Token) != 43 {
+		t.Fatalf("registry access token is not a 256-bit opaque bearer: length=%d", len(tokenResponse.Token))
+	}
+
+	requestToken := func(target, authorization string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if authorization != "" {
+			req.Header.Set("Authorization", authorization)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	resourceURL := fmt.Sprintf("https://localhost:%d/v2/fixture/manifests/latest", port)
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	if response.StatusCode == http.StatusUnauthorized {
+		t.Fatal("granted pull scope was not accepted")
+	}
+	response.Body.Close()
+	response = requestToken(fmt.Sprintf("https://localhost:%d/v2/other/manifests/latest", port), "Bearer "+tokenResponse.Token)
+	if response.StatusCode != http.StatusUnauthorized || !strings.Contains(response.Header.Get("WWW-Authenticate"), `error="insufficient_scope"`) {
+		t.Fatalf("resource outside issued scope was not rejected with a client challenge: status=%d header=%q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
+	}
+	response.Body.Close()
+	pushRequest, _ := http.NewRequest(http.MethodPut, resourceURL, strings.NewReader("manifest"))
+	pushRequest.Header.Set("Authorization", "Bearer "+tokenResponse.Token)
+	response, err = client.Do(pushRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("pull-only bearer authorized a push action: status=%d", response.StatusCode)
+	}
+	response.Body.Close()
+	fixtureDB := openRegistryFixture(t, databasePath)
+	fixtureExec(t, fixtureDB, `UPDATE registry_personal_access_tokens SET scope_ceiling = ? WHERE id = ?`, "repository:fixture:push", "fixture-pat")
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("existing bearer retained a scope removed from its PAT: status=%d", response.StatusCode)
+	}
+	response.Body.Close()
+	fixtureExec(t, fixtureDB, `UPDATE registry_personal_access_tokens SET scope_ceiling = ? WHERE id = ?`, "repository:fixture:pull", "fixture-pat")
+	response = requestToken(resourceURL, "Bearer malformed token")
+	if response.StatusCode != http.StatusUnauthorized || !strings.Contains(response.Header.Get("WWW-Authenticate"), `error="invalid_token"`) {
+		t.Fatalf("malformed bearer was not rejected: status=%d header=%q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
+	}
+	response.Body.Close()
+
+	badService, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:%d/api/token?service=other&scope=repository:fixture:pull", port), nil)
+	badService.SetBasicAuth("fixture-pat", "fixture-secret")
+	response, err = client.Do(badService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("token service mismatch was accepted: status=%d", response.StatusCode)
+	}
+	badScope, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:%d/api/token?service=registry&scope=repository:fixture:push", port), nil)
+	badScope.SetBasicAuth("fixture-pat", "fixture-secret")
+	response, err = client.Do(badScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusUnauthorized || !strings.Contains(response.Header.Get("WWW-Authenticate"), `error="insufficient_scope"`) {
+		t.Fatalf("scope beyond PAT ceiling was not rejected: status=%d header=%q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
+	}
+	response.Body.Close()
+	malformedScope, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:%d/api/token?service=registry&scope=not-a-scope", port), nil)
+	malformedScope.SetBasicAuth("fixture-pat", "fixture-secret")
+	response, err = client.Do(malformedScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("malformed requested scope was accepted: status=%d", response.StatusCode)
+	}
+	partialScope, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:%d/api/token?service=registry&scope=repository:fixture:pull,push", port), nil)
+	partialScope.SetBasicAuth("fixture-pat", "fixture-secret")
+	response, err = client.Do(partialScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var partialResponse tokenResponseFixture
+	if err := json.NewDecoder(response.Body).Decode(&partialResponse); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || partialResponse.Scope != "repository:fixture:pull" {
+		t.Fatalf("token response exceeded or failed to report the PAT grant ceiling: status=%d scope=%q", response.StatusCode, partialResponse.Scope)
+	}
+	refreshRequest, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("https://localhost:%d/api/token?grant_type=refresh_token&refresh_token=anything", port), nil)
+	response, err = client.Do(refreshRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("refresh grant was accepted: status=%d", response.StatusCode)
+	}
+	refreshGet, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:%d/api/token?service=registry&grant_type=refresh_token", port), nil)
+	refreshGet.SetBasicAuth("fixture-pat", "fixture-secret")
+	response, err = client.Do(refreshGet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("GET refresh grant was accepted: status=%d", response.StatusCode)
+	}
+	wrongPAT, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:%d/api/token?service=registry&scope=repository:fixture:pull", port), nil)
+	wrongPAT.SetBasicAuth("fixture-pat", "wrong-secret")
+	response, err = client.Do(wrongPAT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("invalid PAT credential was accepted: status=%d", response.StatusCode)
+	}
+
+	request, err := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:%d/v2/", port), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+tokenResponse.Token)
+	response, err = client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		t.Fatalf("opaque fixture bearer was not authorized through HTTPS: status=%d body=%q", response.StatusCode, body)
+	}
+	response.Body.Close()
+
+	request, err = http.NewRequest(http.MethodPost, fmt.Sprintf("https://localhost:%d/v2/", port), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,12 +307,294 @@ localhost:%d {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("registry POST was not dispatched to Distribution: got %d", response.StatusCode)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("registry POST did not require registry authorization: got %d", response.StatusCode)
 	}
 	if got := response.Header.Get("Set-Cookie"); got != "" {
 		t.Fatalf("registry request unexpectedly set a browser cookie: %q", got)
 	}
+	response.Body.Close()
+
+	t.Run("resumable streaming survives reload", func(t *testing.T) {
+		origin := fmt.Sprintf("https://localhost:%d", port)
+		req, _ := http.NewRequest(http.MethodGet, origin+"/api/token?service=registry&scope=repository:docker-fixture:pull,push", nil)
+		req.SetBasicAuth("docker-pat", "docker-secret")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var issued struct {
+			Token string `json:"token"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&issued); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		do := func(method, target string, body io.Reader, want int) *http.Response {
+			t.Helper()
+			req, err := http.NewRequest(method, target, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+issued.Token)
+			req.Header.Set("Content-Type", "application/octet-stream")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != want {
+				data, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				t.Fatalf("%s %s: got %d want %d location=%q body=%s", method, target, resp.StatusCode, want, resp.Header.Get("Location"), data)
+			}
+			return resp
+		}
+		location := func(resp *http.Response) string {
+			t.Helper()
+			defer resp.Body.Close()
+			target := resp.Header.Get("Location")
+			if !strings.HasPrefix(target, origin+"/v2/") {
+				t.Fatalf("incorrect external upload URL: %q", target)
+			}
+			return target
+		}
+		upload := location(do("POST", origin+"/v2/docker-fixture/blobs/uploads/", nil, http.StatusAccepted))
+		data := bytes.Repeat([]byte("streamed-registry-content\n"), 131072)
+		reader, writer := io.Pipe()
+		defer writer.Close()
+		request, _ := http.NewRequest("PATCH", upload, reader)
+		request.Header.Set("Authorization", "Bearer "+issued.Token)
+		request.Header.Set("Content-Type", "application/octet-stream")
+		type result struct {
+			response *http.Response
+			err      error
+		}
+		completed := make(chan result, 1)
+		go func() { response, err := client.Do(request); completed <- result{response, err} }()
+		if _, err := writer.Write(data[:65536]); err != nil {
+			t.Fatal(err)
+		}
+		// Reload while the chunked transfer is still open, not only between requests.
+		if err := caddy.Load(config, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write(data[65536 : len(data)/2]); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		transferred := <-completed
+		if transferred.err != nil {
+			t.Fatal(transferred.err)
+		}
+		if transferred.response.StatusCode != http.StatusAccepted {
+			t.Fatalf("in-flight upload failed across reload: %d", transferred.response.StatusCode)
+		}
+		upload = location(transferred.response)
+		status := do("GET", upload, nil, http.StatusNoContent)
+		if status.Header.Get("Range") != fmt.Sprintf("0-%d", len(data)/2-1) {
+			t.Fatalf("incorrect resume range: %q", status.Header.Get("Range"))
+		}
+		upload = location(status)
+		upload = location(do("PATCH", upload, io.NopCloser(bytes.NewReader(data[len(data)/2:])), http.StatusAccepted))
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(data))
+		target, _ := url.Parse(upload)
+		query := target.Query()
+		query.Set("digest", digest)
+		target.RawQuery = query.Encode()
+		blob := location(do("PUT", target.String(), nil, http.StatusCreated))
+		resp = do("GET", blob, nil, http.StatusOK)
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("content roundtrip mismatch: bytes=%d err=%v", len(got), err)
+		}
+	})
+
+	t.Run("rejected reload preserves current owner", func(t *testing.T) {
+		secret := os.Getenv("APP_REGISTRY_HTTP_SECRET")
+		t.Setenv("APP_REGISTRY_HTTP_SECRET", "changed-secret-at-least-thirty-two-bytes")
+		if err := caddy.Load(config, true); err == nil {
+			t.Fatal("reload accepted competing registry configuration")
+		}
+		t.Setenv("APP_REGISTRY_HTTP_SECRET", secret)
+		response := requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+		defer response.Body.Close()
+		if response.StatusCode == http.StatusUnauthorized || response.StatusCode >= 500 {
+			t.Fatalf("rejected reload disrupted the active owner: %d", response.StatusCode)
+		}
+	})
+
+	runDockerProtocol(t, databasePath, port)
+
+	verifier := sha256.Sum256([]byte(tokenResponse.Token))
+	fixtureExec(t, fixtureDB, `UPDATE registry_access_tokens SET service = ? WHERE verifier = ?`, "other", verifier[:])
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("bearer bound to a different service was accepted: status=%d", response.StatusCode)
+	}
+	response.Body.Close()
+
+	fixtureExec(t, fixtureDB, `UPDATE registry_access_tokens SET service = ? WHERE verifier = ?`, "registry", verifier[:])
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	if response.StatusCode == http.StatusUnauthorized {
+		t.Fatal("restored service-bound bearer was not accepted")
+	}
+	response.Body.Close()
+
+	fixtureExec(t, fixtureDB, `UPDATE registry_access_tokens SET expires_at = ? WHERE verifier = ?`, time.Now().Add(-time.Second).Unix(), verifier[:])
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expired bearer was accepted: status=%d", response.StatusCode)
+	}
+	response.Body.Close()
+
+	fixtureExec(t, fixtureDB, `DROP TABLE registry_personal_access_tokens`)
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("authorization did not fail closed when the database was unavailable: status=%d", response.StatusCode)
+	}
+}
+
+func seedPATFixture(t *testing.T, path, id, secret, subject, scope string, expires time.Time) {
+	t.Helper()
+	db := openRegistryFixture(t, path)
+	hash := sha256.Sum256([]byte(secret))
+	fixtureExec(t, db, `INSERT INTO registry_personal_access_tokens(id, secret_hash, subject, expires_at, scope_ceiling)
+		VALUES(?,?,?,?,?)`, id, hash[:], subject, expires.Unix(), scope)
+}
+
+func openRegistryFixture(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return db
+}
+
+func fixtureExec(t *testing.T, db *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func migrateRegistryFixture(t *testing.T, path string) {
+	t.Helper()
+	conn, err := db.Open(db.Config{URL: "sqlite:" + path}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := (db.Migrator{DB: conn, Migrations: migrations.All}).Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type tokenResponseFixture struct {
+	Scope string `json:"scope"`
+}
+
+func runDockerProtocol(t *testing.T, databasePath string, port int) {
+	t.Helper()
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Log("Docker protocol validation skipped: docker CLI is unavailable")
+		return
+	}
+	if output, err := exec.Command("docker", "info").CombinedOutput(); err != nil {
+		t.Logf("Docker protocol validation skipped: daemon unavailable: %s", output)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	registry := fmt.Sprintf("localhost:%d", port)
+	image := registry + "/docker-fixture:roundtrip"
+	configDir := t.TempDir()
+	t.Setenv("DOCKER_CONFIG", configDir)
+	defer func() {
+		_ = exec.Command("docker", "image", "rm", image).Run()
+		_ = exec.Command("docker", "logout", registry).Run()
+	}()
+	login := exec.CommandContext(ctx, "docker", "login", "--username", "docker-pat", "--password-stdin", registry)
+	login.Env = append(os.Environ(), "DOCKER_CONFIG="+configDir)
+	login.Stdin = strings.NewReader("docker-secret")
+	if output, err := login.CombinedOutput(); err != nil {
+		t.Fatalf("docker login failed: %v\n%s", err, output)
+	}
+	var rootfs bytes.Buffer
+	archive := tar.NewWriter(&rootfs)
+	content := []byte("real Docker push and pull through Laravel\n")
+	if err := archive.WriteHeader(&tar.Header{Name: "fixture.txt", Mode: 0644, Size: int64(len(content))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archive.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	importImage := exec.CommandContext(ctx, "docker", "import", "-", image)
+	importImage.Stdin = &rootfs
+	if output, err := importImage.CombinedOutput(); err != nil {
+		t.Fatalf("docker import: %v\n%s", err, output)
+	}
+	push := exec.CommandContext(ctx, "docker", "push", image)
+	if output, err := push.CombinedOutput(); err != nil {
+		t.Fatalf("docker push: %v\n%s", err, output)
+	}
+	if output, err := exec.CommandContext(ctx, "docker", "image", "rm", image).CombinedOutput(); err != nil {
+		t.Fatalf("docker remove local image: %v\n%s", err, output)
+	}
+	pull := exec.CommandContext(ctx, "docker", "pull", image)
+	pull.Env = append(os.Environ(), "DOCKER_CONFIG="+configDir)
+	output, err := pull.CombinedOutput()
+	if err != nil {
+		t.Fatalf("docker pull: %v\n%s", err, output)
+	}
+	saved, err := exec.CommandContext(ctx, "docker", "save", image).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	outer := tar.NewReader(bytes.NewReader(saved))
+	for {
+		_, err := outer.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := io.ReadAll(outer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(entry, content) {
+			found = true
+		}
+		if compressed, err := gzip.NewReader(bytes.NewReader(entry)); err == nil {
+			inflated, err := io.ReadAll(compressed)
+			compressed.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(inflated, content) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("pulled Docker image does not contain the original fixture content")
+	}
+	t.Log("real Docker login, push, remove, pull, and content verification passed")
 }
 
 func eventually(t *testing.T, timeout, interval time.Duration, condition func() bool) bool {

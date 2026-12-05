@@ -1,0 +1,118 @@
+package caddylaravel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"sync"
+
+	"github.com/caddyserver/caddy/v2"
+	"github.com/caddyserver/caddy/v2/caddyconfig/httpcaddyfile"
+	caddycmd "github.com/caddyserver/caddy/v2/cmd"
+	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
+	"github.com/spf13/cobra"
+	laravel "go.laravel.com"
+)
+
+type OptionsFactory func() laravel.Options
+
+var optionsFactory OptionsFactory
+var appLifecycle func(context.Context, *laravel.App) (io.Closer, error)
+
+func SetOptionsFactory(factory OptionsFactory) { optionsFactory = factory }
+
+// SetAppLifecycle must be called before loading any Caddy configuration.
+func SetAppLifecycle(start func(context.Context, *laravel.App) (io.Closer, error)) {
+	appLifecycle = start
+}
+
+func init() {
+	caddy.RegisterModule(Laravel{})
+	httpcaddyfile.RegisterHandlerDirective("laravel", parseLaravel)
+	httpcaddyfile.RegisterDirectiveOrder("laravel", httpcaddyfile.Before, "file_server")
+	caddycmd.RegisterCommand(caddycmd.Command{
+		Name: "laravel", Usage: "[command] [arguments...]", Short: "Run Laravel Go console commands",
+		CobraFunc: func(cmd *cobra.Command) {
+			cmd.DisableFlagParsing = true
+			cmd.Args = cobra.ArbitraryArgs
+			cmd.Run = func(cmd *cobra.Command, args []string) {
+				if len(args) == 0 {
+					args = []string{"list"}
+				}
+				originalArgs := os.Args
+				defer func() { os.Args = originalArgs }()
+				os.Args = append([]string{originalArgs[0]}, args...)
+				laravel.Run(optionsFactory())
+			}
+		},
+	})
+}
+
+func parseLaravel(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandler, error) {
+	h.Next()
+	if h.Next() {
+		return nil, h.ArgErr()
+	}
+	return &Laravel{}, nil
+}
+
+type Laravel struct {
+	app       *laravel.App
+	resources io.Closer
+	closeOnce sync.Once
+	closeErr  error
+	logger    *slog.Logger
+}
+
+func (Laravel) CaddyModule() caddy.ModuleInfo {
+	return caddy.ModuleInfo{ID: "http.handlers.laravel", New: func() caddy.Module { return &Laravel{} }}
+}
+
+func (l *Laravel) Provision(ctx caddy.Context) error {
+	options := optionsFactory()
+	options.Logger = ctx.Slogger()
+	l.logger = options.Logger
+	app, err := laravel.New(options)
+	if err != nil {
+		return fmt.Errorf("unable to provision handler: %w", err)
+	}
+	l.app = app
+	if appLifecycle != nil {
+		l.resources, err = appLifecycle(app.Context(ctx), app)
+		if err != nil {
+			return errors.Join(fmt.Errorf("unable to provision application resources: %w", err), l.Cleanup())
+		}
+	}
+	return nil
+}
+
+func (l *Laravel) Cleanup() error {
+	l.closeOnce.Do(func() {
+		if l.resources != nil {
+			l.closeErr = l.resources.Close()
+		}
+		if l.app != nil {
+			l.closeErr = errors.Join(l.closeErr, l.app.Close())
+			if l.closeErr == nil {
+				l.logger.Info("Laravel application closed")
+			}
+		}
+	})
+	return l.closeErr
+}
+
+func (l *Laravel) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
+	l.app.ServeHTTP(w, r)
+	return nil
+}
+
+var (
+	_ caddy.Module                = (*Laravel)(nil)
+	_ caddy.Provisioner           = (*Laravel)(nil)
+	_ caddy.CleanerUpper          = (*Laravel)(nil)
+	_ caddyhttp.MiddlewareHandler = (*Laravel)(nil)
+)

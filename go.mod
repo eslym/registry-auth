@@ -1,5 +1,7 @@
 module app
 
+replace github.com/devhammed/caddy-laravel => ./third_party/caddy-laravel
+
 go 1.27
 
 ignore ./node_modules
