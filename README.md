@@ -1,34 +1,43 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Registry application
 
-## About Laravel
+The application is served by Caddy through the Laravel Go Caddy module. Keep
+the Caddyfile focused on Laravel; registry routing is mounted by
+`bootstrap.Options()` as a Laravel bare route:
 
-Laravel for Go is a full-stack web framework built for ambitious applications. We believe building software should be a productive, rewarding experience from day one. Laravel gives you everything you need out of the box by handling the foundational pieces of modern web development, such as:
+```caddyfile
+registry.example.com {
+	laravel
+}
+```
 
-- [Simple, fast routing engine](https://laravel.com/go/docs/routing).
-- Expressive [request validation](https://laravel.com/go/docs/validation).
-- Multiple back-ends for [session](https://laravel.com/go/docs/session) and [cache](https://laravel.com/go/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/go/docs/models).
-- Database agnostic [schema migrations](https://laravel.com/go/docs/migrations).
-- [Robust background job processing](https://laravel.com/go/docs/queues).
-- [Concurrent task management](https://laravel.com/go/docs/tasks).
-- [Durable, fault-tolerant workflows](https://laravel.com/go/docs/workflows).
-- [Real-time event broadcasting](https://laravel.com/go/docs/broadcasting).
-- Modern full-stack frontend integration with [Inertia](https://laravel.com/go/docs/inertia).
+Set the following application environment variables before starting Caddy:
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+- `DATABASE_URL=sqlite:/var/lib/registry-auth/app.sqlite`
+- `APP_REGISTRY_STORAGE_PATH=/var/lib/registry-auth/registry`
+- `APP_REGISTRY_HTTP_SECRET` to a stable secret of at least 32 bytes
+- `APP_PUBLIC_ORIGIN=https://registry.example.com`
 
-## Learning Laravel
+The SQLite file and registry content directory are separate persistence
+boundaries. The storage directory must be on persistent local storage. The
+filesystem and S3 Distribution drivers are linked into the binary; current
+application configuration selects filesystem storage.
 
-Laravel for Go has extensive and thorough [documentation](https://laravel.com/go/docs), making it a breeze to get started with the framework. If you're new to Laravel for Go, start with the [installation guide](https://laravel.com/go/docs/installation).
+The `/v2` Laravel bare route normalizes the protocol's `/v2/` probe before
+dispatching it to Distribution. Other registry paths are dispatched through
+the same handler. Bare routes do not use Laravel's browser session or CSRF
+middleware.
 
-## Code of Conduct
+The running-application test uses Caddy's local TLS issuer and an HTTPS client
+with certificate verification disabled because the test environment cannot
+install Caddy's local CA into a system trust store. It validates the registry
+API probe and route/middleware separation, not Docker/containerd authentication
+or chunked upload interoperability.
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
-
-## Security Vulnerabilities
-
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
-
-## License
-
-Laravel for Go is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Distribution v3.1.2's exported handler has `Shutdown() error`, but it does not
+provide a wait/join for its upload-purge goroutine or a general storage-driver
+close API. The dedicated Laravel Caddy module closes Laravel on Caddy cleanup,
+but exposes no callback for closing this app-owned handler. The registry is
+therefore kept as one process-wide owner across Caddy generations, and
+`main` calls its shutdown API when Caddy exits. The registry's purge goroutine
+observes cancellation asynchronously; the upstream API offers no join/wait
+operation.
