@@ -1,6 +1,8 @@
 package routes
 
 import (
+	"app/handlers/registrytokens"
+
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/routing"
@@ -8,6 +10,7 @@ import (
 )
 
 func API(route *routing.Router, cfg *config.Config) {
+	route.Any("/token", registrytokens.Show)
 	route.Get("/version", version)
 }
 

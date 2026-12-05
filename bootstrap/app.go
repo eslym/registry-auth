@@ -42,7 +42,6 @@ func Options() laravel.Options {
 					}
 					handler.ServeHTTP(w, r)
 				})
-				route.Handle("/api/token", registryHandler)
 				route.Handle("/v2", registryHandler)
 				route.Handle("/v2/{registryPath...}", registryHandler)
 			},

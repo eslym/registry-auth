@@ -42,8 +42,9 @@ key setup work before registry configuration is complete.
 
 ## Routing and lifecycle
 
-`/v2/` and `/api/token` are Laravel bare routes, outside browser sessions and
-CSRF. Laravel trims trailing slashes; the registry adapter restores the
+`/v2/` is a Laravel bare route; `/api/token` is registered in `routes/api.go`
+with its own token controller. Both are outside browser sessions and CSRF.
+Laravel trims trailing slashes; the registry adapter restores the
 protocol-required slash for `/v2/` and upload initiation. Bodies stream directly
 to Distribution, preserving chunked PATCH uploads and resume state.
 

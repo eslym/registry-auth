@@ -14,10 +14,33 @@ import (
 	"go.laravel.com/date"
 )
 
-var errInvalidPAT = errors.New("invalid personal access token")
-var errInsufficientScope = errors.New("insufficient scope")
+var ErrInvalidPAT = errors.New("invalid personal access token")
+var ErrInsufficientScope = errors.New("insufficient scope")
+var ErrInvalidScope = errors.New("invalid scope")
 
-func issueToken(ctx context.Context, db *sql.DB, parentID, password string, requested []Scope) (tokenResponse, error) {
+type TokenResponse struct {
+	Token       string  `json:"token"`
+	AccessToken string  `json:"access_token"`
+	ExpiresIn   int     `json:"expires_in"`
+	IssuedAt    string  `json:"issued_at"`
+	Scope       string  `json:"scope,omitempty"`
+	Access      []Scope `json:"access,omitempty"`
+}
+
+func (h *Handler) IssueToken(ctx context.Context, parentID, password string, scopes []string) (TokenResponse, error) {
+	h.requests.RLock()
+	defer h.requests.RUnlock()
+	if h.closed {
+		return TokenResponse{}, fmt.Errorf("registry shutting down")
+	}
+	requested, err := parseScopes(scopes)
+	if err != nil {
+		return TokenResponse{}, ErrInvalidScope
+	}
+	return issueToken(ctx, h.tokenDB, parentID, password, requested)
+}
+
+func issueToken(ctx context.Context, db *sql.DB, parentID, password string, requested []Scope) (TokenResponse, error) {
 	now := date.Now(ctx)
 	sum := sha256.Sum256([]byte(password))
 	var subject, ceiling string
@@ -26,25 +49,25 @@ func issueToken(ctx context.Context, db *sql.DB, parentID, password string, requ
 	err := db.QueryRowContext(ctx, `SELECT subject, expires_at, scope_ceiling, revoked_at
 		FROM registry_personal_access_tokens WHERE id = ? AND secret_hash = ?`, parentID, sum[:]).Scan(&subject, &expires, &ceiling, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
-		return tokenResponse{}, errInvalidPAT
+		return TokenResponse{}, ErrInvalidPAT
 	}
 	if err != nil {
-		return tokenResponse{}, fmt.Errorf("read parent credential: %w", err)
+		return TokenResponse{}, fmt.Errorf("read parent credential: %w", err)
 	}
 	if revoked.Valid || now.Unix() >= expires {
-		return tokenResponse{}, errInvalidPAT
+		return TokenResponse{}, ErrInvalidPAT
 	}
 	available, err := parseScopes(strings.Fields(ceiling))
 	if err != nil {
-		return tokenResponse{}, fmt.Errorf("parse parent scope ceiling: %w", err)
+		return TokenResponse{}, fmt.Errorf("parse parent scope ceiling: %w", err)
 	}
 	granted := intersectScopes(requested, available)
 	if len(requested) > 0 && len(granted) == 0 {
-		return tokenResponse{}, errInsufficientScope
+		return TokenResponse{}, ErrInsufficientScope
 	}
 	var secret [32]byte
 	if _, err := rand.Read(secret[:]); err != nil {
-		return tokenResponse{}, fmt.Errorf("generate bearer: %w", err)
+		return TokenResponse{}, fmt.Errorf("generate bearer: %w", err)
 	}
 	token := base64.RawURLEncoding.EncodeToString(secret[:])
 	verifier := sha256.Sum256([]byte(token))
@@ -54,9 +77,9 @@ func issueToken(ctx context.Context, db *sql.DB, parentID, password string, requ
 	}
 	scope := formatScopes(granted)
 	if _, err := db.ExecContext(ctx, `INSERT INTO registry_access_tokens(verifier, subject, service, parent_id, expires_at, scope_ceiling) VALUES(?,?,?,?,?,?)`,
-		verifier[:], subject, tokenService, parentID, tokenExpiry.Unix(), scope); err != nil {
-		return tokenResponse{}, fmt.Errorf("persist bearer: %w", err)
+		verifier[:], subject, TokenService, parentID, tokenExpiry.Unix(), scope); err != nil {
+		return TokenResponse{}, fmt.Errorf("persist bearer: %w", err)
 	}
-	response := tokenResponse{Token: token, AccessToken: token, ExpiresIn: int(tokenExpiry.Sub(now).Seconds()), IssuedAt: now.UTC().Format(time.RFC3339), Scope: scope, Access: granted}
+	response := TokenResponse{Token: token, AccessToken: token, ExpiresIn: int(tokenExpiry.Sub(now).Seconds()), IssuedAt: now.UTC().Format(time.RFC3339), Scope: scope, Access: granted}
 	return response, nil
 }

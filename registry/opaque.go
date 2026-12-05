@@ -3,7 +3,6 @@ package registry
 import (
 	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,7 +12,7 @@ import (
 	"go.laravel.com/date"
 )
 
-const tokenService = "registry"
+const TokenService = "registry"
 
 type opaqueController struct {
 	db      *sql.DB
@@ -43,7 +42,7 @@ func (c challenge) SetHeaders(_ *http.Request, w http.ResponseWriter) {
 func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*auth.Grant, error) {
 	scope := requestedScopes(access)
 	fail := func(reason string) (*auth.Grant, error) {
-		return nil, challenge{realm: c.realm, service: tokenService, scope: scope, reason: reason}
+		return nil, challenge{realm: c.realm, service: TokenService, scope: scope, reason: reason}
 	}
 	header := r.Header.Get("Authorization")
 	if !strings.HasPrefix(header, "Bearer ") {
@@ -113,60 +112,10 @@ func hasScope(ceiling []Scope, a auth.Access) bool {
 	return false
 }
 
-type tokenResponse struct {
-	Token       string  `json:"token"`
-	AccessToken string  `json:"access_token"`
-	ExpiresIn   int     `json:"expires_in"`
-	IssuedAt    string  `json:"issued_at"`
-	Scope       string  `json:"scope,omitempty"`
-	Access      []Scope `json:"access,omitempty"`
-}
-
 type Scope struct {
 	Type    string   `json:"type"`
 	Name    string   `json:"name"`
 	Actions []string `json:"actions"`
-}
-
-func (h *Handler) serveToken(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "unsupported token grant", http.StatusBadRequest)
-		return
-	}
-	if grantType := r.URL.Query().Get("grant_type"); grantType != "" {
-		http.Error(w, "grant_type is not supported", http.StatusBadRequest)
-		return
-	}
-	if r.URL.Query().Get("service") != tokenService {
-		http.Error(w, "invalid service", http.StatusBadRequest)
-		return
-	}
-	username, password, ok := r.BasicAuth()
-	if !ok || username == "" || password == "" {
-		w.Header().Set("WWW-Authenticate", `Basic realm="registry token service"`)
-		http.Error(w, "personal access token required", http.StatusUnauthorized)
-		return
-	}
-	requested, err := parseScopes(r.URL.Query()["scope"])
-	if err != nil {
-		http.Error(w, "invalid scope", http.StatusBadRequest)
-		return
-	}
-	response, err := issueToken(r.Context(), h.tokenDB, username, password, requested)
-	if errors.Is(err, errInsufficientScope) {
-		writeChallenge(w, h.realm, tokenService, strings.Join(r.URL.Query()["scope"], " "), "insufficient_scope", http.StatusUnauthorized)
-		return
-	}
-	if errors.Is(err, errInvalidPAT) {
-		http.Error(w, "invalid personal access token", http.StatusUnauthorized)
-		return
-	}
-	if err != nil {
-		http.Error(w, "token issuance failed", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(response)
 }
 
 func parseScopes(values []string) ([]Scope, error) {
@@ -225,10 +174,4 @@ func parseScope(value string) (Scope, error) {
 		}
 	}
 	return scope, nil
-}
-
-func writeChallenge(w http.ResponseWriter, realm, service, scope, reason string, status int) {
-	c := challenge{realm: realm, service: service, scope: scope, reason: reason}
-	c.SetHeaders(nil, w)
-	http.Error(w, reason, status)
 }

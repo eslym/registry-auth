@@ -90,7 +90,6 @@ func (c Config) Validate() error {
 type Handler struct {
 	app      *handlers.App
 	tokenDB  *sql.DB
-	realm    string
 	requests sync.RWMutex
 	closed   bool
 	cancel   context.CancelFunc
@@ -202,10 +201,10 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 	config.HTTP.Secret = c.HTTPSecret
 	config.HTTP.Host = c.ExternalURL
 	config.Auth = configuration.Auth{"opaque": configuration.Parameters{
-		"controller": &opaqueController{db: pool, realm: realm, service: tokenService},
+		"controller": &opaqueController{db: pool, realm: realm, service: TokenService},
 	}}
 	app := handlers.NewApp(appCtx, config)
-	return &Handler{app: app, tokenDB: pool, realm: realm, cancel: cancel}, nil
+	return &Handler{app: app, tokenDB: pool, cancel: cancel}, nil
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -213,10 +212,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer h.requests.RUnlock()
 	if h.closed {
 		http.Error(w, "registry shutting down", http.StatusServiceUnavailable)
-		return
-	}
-	if r.URL.Path == "/api/token" {
-		h.serveToken(w, r)
 		return
 	}
 	if r.URL.Path == "/v2" || strings.HasSuffix(r.URL.Path, "/blobs/uploads") {
