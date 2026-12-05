@@ -4,14 +4,33 @@ import (
 	"net/http"
 
 	"go.laravel.com/config"
+	"go.laravel.com/auth"
+	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
 	"app/handlers/welcome"
+	"app/handlers/dashboard"
+	"app/handlers/enrollmentrequests"
+	"app/handlers/enrollments"
+	"app/handlers/loginrequests"
+	"app/handlers/websessions"
 )
 
 func Web(route *routing.Router, cfg *config.Config) {
 	route.Get("/", welcome.Show)
+	route.Get("/login", websessions.Create).Name("login").Middleware(auth.RedirectIfAuthenticated{})
+	route.Get("/enroll", enrollments.Create)
+	route.Middleware(middleware.ThrottlePerMinute(60).WithBucket("browser-auth")).Group(func(route *routing.Router) {
+		route.Post("/enrollment-requests", enrollmentrequests.Store).Limits(web.Limits{Body: 4096})
+		route.Post("/enroll", enrollments.Store).Limits(web.Limits{Body: 4096})
+		route.Post("/login-requests", loginrequests.Store).Limits(web.Limits{Body: 4096})
+		route.Post("/login", websessions.Store).Limits(web.Limits{Body: 4096})
+	})
+	route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
+		route.Get("/dashboard", dashboard.Show).Name("dashboard")
+		route.Post("/logout", websessions.Destroy)
+	})
 
 	route.Fallback(func(*web.Request) *web.Response {
 		return web.Abort(http.StatusNotFound)

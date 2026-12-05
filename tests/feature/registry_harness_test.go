@@ -114,7 +114,7 @@ func newRegistryProcess(t *testing.T) *registryProcess {
 		"APP_REGISTRY_HTTP_SECRET=process-secret-at-least-thirty-two-bytes",
 		"APP_PUBLIC_ORIGIN="+p.origin,
 		"APP_KEY=base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
-		"SESSION_DRIVER=memory", "CACHE_STORE=memory", "QUEUE_CONNECTION=sync",
+		"SESSION_DRIVER=database", "CACHE_STORE=memory", "QUEUE_CONNECTION=sync",
 		"XDG_DATA_HOME="+filepath.Join(root, "data"), "XDG_CONFIG_HOME="+filepath.Join(root, "config"),
 	)
 	migrate := exec.CommandContext(t.Context(), binary, "laravel", "migrate", "--force")
