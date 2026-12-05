@@ -1,19 +1,16 @@
 package registry
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/distribution/distribution/v3/registry/auth"
-	_ "modernc.org/sqlite"
+	"go.laravel.com/date"
 )
 
 const tokenService = "registry"
@@ -62,7 +59,7 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 	var ceiling string
 	var parentExpires int64
 	var revoked sql.NullInt64
-	err := c.db.QueryRow(`SELECT t.subject, t.service, t.expires_at, t.scope_ceiling, p.scope_ceiling, p.expires_at, p.revoked_at
+	err := c.db.QueryRowContext(r.Context(), `SELECT t.subject, t.service, t.expires_at, t.scope_ceiling, p.scope_ceiling, p.expires_at, p.revoked_at
 		FROM registry_access_tokens t JOIN registry_personal_access_tokens p ON p.id = t.parent_id
 		WHERE t.verifier = ?`, sum[:]).Scan(&user, &service, &expires, &ceiling, &currentCeiling, &parentExpires, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -74,7 +71,8 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 	if service != c.service {
 		return fail("invalid_token")
 	}
-	if time.Now().Unix() >= expires || time.Now().Unix() >= parentExpires || revoked.Valid {
+	now := date.Now(r.Context()).Unix()
+	if now >= expires || now >= parentExpires || revoked.Valid {
 		return fail("invalid_token")
 	}
 	for _, requested := range access {
@@ -95,11 +93,11 @@ func requestedScopes(access []auth.Access) string {
 
 func hasScope(ceiling string, a auth.Access) bool {
 	for _, scope := range strings.Fields(ceiling) {
-		parts := strings.SplitN(scope, ":", 3)
-		if len(parts) != 3 || parts[0] != a.Resource.Type || (parts[1] != a.Resource.Name && parts[1] != "*") {
+		parsed, err := parseScope(scope)
+		if err != nil || parsed.Type != a.Resource.Type || (parsed.Name != a.Resource.Name && parsed.Name != "*") {
 			continue
 		}
-		for _, action := range strings.Split(parts[2], ",") {
+		for _, action := range parsed.Actions {
 			if action == a.Action || action == "*" {
 				return true
 			}
@@ -108,42 +106,16 @@ func hasScope(ceiling string, a auth.Access) bool {
 	return false
 }
 
-func openOpaqueController(path, realm string) (*opaqueController, error) {
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		return nil, err
-	}
-	if err = ensureTokenSchema(db); err != nil {
-		db.Close()
-		return nil, err
-	}
-	return &opaqueController{db: db, realm: realm, service: tokenService}, nil
-}
-
-func ensureTokenSchema(db *sql.DB) error {
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS registry_access_tokens (
-		verifier BLOB PRIMARY KEY, subject TEXT NOT NULL, service TEXT NOT NULL, parent_id TEXT NOT NULL, expires_at INTEGER NOT NULL,
-		scope_ceiling TEXT NOT NULL
-	);
-	CREATE TABLE IF NOT EXISTS registry_personal_access_tokens (
-		id TEXT PRIMARY KEY, secret_hash BLOB NOT NULL, subject TEXT NOT NULL,
-		expires_at INTEGER NOT NULL, scope_ceiling TEXT NOT NULL, revoked_at INTEGER
-	)`); err != nil {
-		return err
-	}
-	return nil
-}
-
 type tokenResponse struct {
-	Token       string        `json:"token"`
-	AccessToken string        `json:"access_token"`
-	ExpiresIn   int           `json:"expires_in"`
-	IssuedAt    string        `json:"issued_at"`
-	Scope       string        `json:"scope,omitempty"`
-	Access      []tokenAccess `json:"access,omitempty"`
+	Token       string  `json:"token"`
+	AccessToken string  `json:"access_token"`
+	ExpiresIn   int     `json:"expires_in"`
+	IssuedAt    string  `json:"issued_at"`
+	Scope       string  `json:"scope,omitempty"`
+	Access      []Scope `json:"access,omitempty"`
 }
 
-type tokenAccess struct {
+type Scope struct {
 	Type    string   `json:"type"`
 	Name    string   `json:"name"`
 	Actions []string `json:"actions"`
@@ -168,52 +140,23 @@ func (h *Handler) serveToken(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "personal access token required", http.StatusUnauthorized)
 		return
 	}
-	sum := sha256.Sum256([]byte(password))
-	var subject, ceiling string
-	var expires int64
-	var revoked sql.NullInt64
-	err := h.tokenDB.QueryRow(`SELECT subject, expires_at, scope_ceiling, revoked_at
-		FROM registry_personal_access_tokens WHERE id = ? AND secret_hash = ?`, username, sum[:]).Scan(&subject, &expires, &ceiling, &revoked)
-	if err != nil || revoked.Valid || time.Now().Unix() >= expires {
-		http.Error(w, "invalid personal access token", http.StatusUnauthorized)
-		return
-	}
 	requested, err := parseRequestedScopes(r.URL.Query()["scope"])
 	if err != nil {
 		http.Error(w, "invalid scope", http.StatusBadRequest)
 		return
 	}
-	granted := intersectScopes(requested, ceiling)
-	if len(requested) > 0 && len(granted) == 0 {
+	response, err := issueToken(r.Context(), h.tokenDB, username, password, requested)
+	if errors.Is(err, errInsufficientScope) {
 		writeChallenge(w, h.realm, tokenService, strings.Join(r.URL.Query()["scope"], " "), "insufficient_scope", http.StatusUnauthorized)
 		return
 	}
-	var secret [32]byte
-	if _, err := rand.Read(secret[:]); err != nil {
-		http.Error(w, "token issuance failed", http.StatusInternalServerError)
+	if errors.Is(err, errInvalidPAT) {
+		http.Error(w, "invalid personal access token", http.StatusUnauthorized)
 		return
 	}
-	token := base64.RawURLEncoding.EncodeToString(secret[:])
-	verifier := sha256.Sum256([]byte(token))
-	ttl := 5 * time.Minute
-	if parentExpiry := time.Unix(expires, 0).Sub(time.Now()); parentExpiry < ttl {
-		ttl = parentExpiry
-	}
-	tokenExpiry := time.Now().Add(ttl)
-	scope := strings.Join(granted, " ")
-	if _, err := h.tokenDB.Exec(`INSERT INTO registry_access_tokens(verifier, subject, service, parent_id, expires_at, scope_ceiling) VALUES(?,?,?,?,?,?)`,
-		verifier[:], subject, tokenService, username, tokenExpiry.Unix(), scope); err != nil {
+	if err != nil {
 		http.Error(w, "token issuance failed", http.StatusInternalServerError)
 		return
-	}
-	response := tokenResponse{Token: token, AccessToken: token, ExpiresIn: int(ttl.Seconds()), IssuedAt: time.Now().UTC().Format(time.RFC3339)}
-	if len(granted) > 0 {
-		response.Scope = scope
-		response.Access = make([]tokenAccess, 0, len(granted))
-		for _, item := range granted {
-			parts := strings.SplitN(item, ":", 3)
-			response.Access = append(response.Access, tokenAccess{Type: parts[0], Name: parts[1], Actions: strings.Split(parts[2], ",")})
-		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
@@ -222,15 +165,8 @@ func (h *Handler) serveToken(w http.ResponseWriter, r *http.Request) {
 func parseRequestedScopes(values []string) ([]string, error) {
 	var scopes []string
 	for _, value := range values {
-		parts := strings.Split(value, ":")
-		if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-			return nil, fmt.Errorf("malformed scope")
-		}
-		actions := strings.Split(parts[2], ",")
-		for _, action := range actions {
-			if action == "" || strings.ContainsAny(action, " \t\r\n") {
-				return nil, fmt.Errorf("malformed action")
-			}
+		if _, err := parseScope(value); err != nil {
+			return nil, err
 		}
 		scopes = append(scopes, value)
 	}
@@ -241,27 +177,44 @@ func intersectScopes(requested []string, ceiling string) []string {
 	available := strings.Fields(ceiling)
 	var out []string
 	for _, scope := range requested {
-		parts := strings.SplitN(scope, ":", 3)
+		request, err := parseScope(scope)
+		if err != nil {
+			continue
+		}
 		allowed := map[string]bool{}
 		for _, candidate := range available {
-			candidateParts := strings.SplitN(candidate, ":", 3)
-			if len(candidateParts) == 3 && len(parts) == 3 && candidateParts[0] == parts[0] && (candidateParts[1] == parts[1] || candidateParts[1] == "*") {
-				for _, action := range strings.Split(candidateParts[2], ",") {
+			ceiling, err := parseScope(candidate)
+			if err == nil && ceiling.Type == request.Type && (ceiling.Name == request.Name || ceiling.Name == "*") {
+				for _, action := range ceiling.Actions {
 					allowed[action] = true
 				}
 			}
 		}
 		var actions []string
-		for _, action := range strings.Split(parts[2], ",") {
-			if allowed[action] {
+		for _, action := range request.Actions {
+			if allowed[action] || allowed["*"] {
 				actions = append(actions, action)
 			}
 		}
 		if len(actions) > 0 {
-			out = append(out, parts[0]+":"+parts[1]+":"+strings.Join(actions, ","))
+			out = append(out, request.Type+":"+request.Name+":"+strings.Join(actions, ","))
 		}
 	}
 	return out
+}
+
+func parseScope(value string) (Scope, error) {
+	parts := strings.Split(value, ":")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" || strings.ContainsAny(value, " \t\r\n") {
+		return Scope{}, fmt.Errorf("malformed scope")
+	}
+	scope := Scope{Type: parts[0], Name: parts[1], Actions: strings.Split(parts[2], ",")}
+	for _, action := range scope.Actions {
+		if action == "" {
+			return Scope{}, fmt.Errorf("malformed scope action")
+		}
+	}
+	return scope, nil
 }
 
 func writeChallenge(w http.ResponseWriter, realm, service, scope, reason string, status int) {

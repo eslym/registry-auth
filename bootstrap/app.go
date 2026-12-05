@@ -1,6 +1,11 @@
 package bootstrap
 
 import (
+	"context"
+	"io"
+	"net/http"
+
+	caddylaravel "github.com/devhammed/caddy-laravel"
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
@@ -17,7 +22,6 @@ import (
 	"app/jobs"
 	"app/listeners"
 	"app/models"
-	"app/registry"
 	"app/resources"
 	"app/routes"
 	"app/services"
@@ -30,7 +34,14 @@ func Options() laravel.Options {
 			API:      routes.API,
 			Channels: routes.Channels,
 			Bare: func(route *routing.Router, _ *config.Config) {
-				registryHandler := registry.MustFromEnvironment()
+				registryHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					handler := services.From(r.Context()).Registry
+					if handler == nil {
+						http.Error(w, "registry unavailable", http.StatusServiceUnavailable)
+						return
+					}
+					handler.ServeHTTP(w, r)
+				})
 				route.Handle("/api/token", registryHandler)
 				route.Handle("/v2", registryHandler)
 				route.Handle("/v2/{registryPath...}", registryHandler)
@@ -59,6 +70,13 @@ func Options() laravel.Options {
 
 		Services: laravel.BuildServices(services.New),
 	}
+}
+
+func ConfigureCaddy() {
+	caddylaravel.SetOptionsFactory(Options)
+	caddylaravel.SetAppLifecycle(func(ctx context.Context, _ *laravel.App) (io.Closer, error) {
+		return services.From(ctx).Start(ctx)
+	})
 }
 
 func share(r *web.Request) (inertia.Props, error) {

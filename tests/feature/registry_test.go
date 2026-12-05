@@ -1,6 +1,9 @@
 package feature_test
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -10,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -19,12 +23,12 @@ import (
 	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/caddyconfig"
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
-	"github.com/devhammed/caddy-laravel"
-	laravel "go.laravel.com"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
 	_ "modernc.org/sqlite"
 
 	"app/bootstrap"
-	"app/registry"
+	"app/database/migrations"
 )
 
 func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
@@ -36,9 +40,8 @@ func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
 	t.Setenv("CACHE_STORE", "memory")
 	t.Setenv("QUEUE_CONNECTION", "sync")
 
-	caddylaravel.SetOptionsFactory(func() laravel.Options {
-		return bootstrap.Options()
-	})
+	bootstrap.ConfigureCaddy()
+	migrateRegistryFixture(t, databasePath)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -76,7 +79,6 @@ localhost:%d {
 	}
 	t.Cleanup(func() {
 		_ = caddy.Stop()
-		_ = registry.Shutdown()
 	})
 
 	client := &http.Client{
@@ -178,27 +180,14 @@ localhost:%d {
 		t.Fatalf("pull-only bearer authorized a push action: status=%d", response.StatusCode)
 	}
 	response.Body.Close()
-	db, err := sql.Open("sqlite", databasePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`UPDATE registry_personal_access_tokens SET scope_ceiling = 'repository:fixture:push' WHERE id = 'fixture-pat'`); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
+	fixtureDB := openRegistryFixture(t, databasePath)
+	fixtureExec(t, fixtureDB, `UPDATE registry_personal_access_tokens SET scope_ceiling = ? WHERE id = ?`, "repository:fixture:push", "fixture-pat")
 	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("existing bearer retained a scope removed from its PAT: status=%d", response.StatusCode)
 	}
 	response.Body.Close()
-	db, err = sql.Open("sqlite", databasePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`UPDATE registry_personal_access_tokens SET scope_ceiling = 'repository:fixture:pull' WHERE id = 'fixture-pat'`); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
+	fixtureExec(t, fixtureDB, `UPDATE registry_personal_access_tokens SET scope_ceiling = ? WHERE id = ?`, "repository:fixture:pull", "fixture-pat")
 	response = requestToken(resourceURL, "Bearer malformed token")
 	if response.StatusCode != http.StatusUnauthorized || !strings.Contains(response.Header.Get("WWW-Authenticate"), `error="invalid_token"`) {
 		t.Fatalf("malformed bearer was not rejected: status=%d header=%q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
@@ -312,59 +301,142 @@ localhost:%d {
 	}
 	response.Body.Close()
 
+	t.Run("resumable streaming survives reload", func(t *testing.T) {
+		origin := fmt.Sprintf("https://localhost:%d", port)
+		req, _ := http.NewRequest(http.MethodGet, origin+"/api/token?service=registry&scope=repository:docker-fixture:pull,push", nil)
+		req.SetBasicAuth("docker-pat", "docker-secret")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var issued struct {
+			Token string `json:"token"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&issued); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		do := func(method, target string, body io.Reader, want int) *http.Response {
+			t.Helper()
+			req, err := http.NewRequest(method, target, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+issued.Token)
+			req.Header.Set("Content-Type", "application/octet-stream")
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != want {
+				data, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				t.Fatalf("%s %s: got %d want %d location=%q body=%s", method, target, resp.StatusCode, want, resp.Header.Get("Location"), data)
+			}
+			return resp
+		}
+		location := func(resp *http.Response) string {
+			t.Helper()
+			defer resp.Body.Close()
+			target := resp.Header.Get("Location")
+			if !strings.HasPrefix(target, origin+"/v2/") {
+				t.Fatalf("incorrect external upload URL: %q", target)
+			}
+			return target
+		}
+		upload := location(do("POST", origin+"/v2/docker-fixture/blobs/uploads/", nil, http.StatusAccepted))
+		data := bytes.Repeat([]byte("streamed-registry-content\n"), 131072)
+		reader, writer := io.Pipe()
+		defer writer.Close()
+		request, _ := http.NewRequest("PATCH", upload, reader)
+		request.Header.Set("Authorization", "Bearer "+issued.Token)
+		request.Header.Set("Content-Type", "application/octet-stream")
+		type result struct {
+			response *http.Response
+			err      error
+		}
+		completed := make(chan result, 1)
+		go func() { response, err := client.Do(request); completed <- result{response, err} }()
+		if _, err := writer.Write(data[:65536]); err != nil {
+			t.Fatal(err)
+		}
+		// Reload while the chunked transfer is still open, not only between requests.
+		if err := caddy.Load(config, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write(data[65536 : len(data)/2]); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		transferred := <-completed
+		if transferred.err != nil {
+			t.Fatal(transferred.err)
+		}
+		if transferred.response.StatusCode != http.StatusAccepted {
+			t.Fatalf("in-flight upload failed across reload: %d", transferred.response.StatusCode)
+		}
+		upload = location(transferred.response)
+		status := do("GET", upload, nil, http.StatusNoContent)
+		if status.Header.Get("Range") != fmt.Sprintf("0-%d", len(data)/2-1) {
+			t.Fatalf("incorrect resume range: %q", status.Header.Get("Range"))
+		}
+		upload = location(status)
+		upload = location(do("PATCH", upload, io.NopCloser(bytes.NewReader(data[len(data)/2:])), http.StatusAccepted))
+		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(data))
+		target, _ := url.Parse(upload)
+		query := target.Query()
+		query.Set("digest", digest)
+		target.RawQuery = query.Encode()
+		blob := location(do("PUT", target.String(), nil, http.StatusCreated))
+		resp = do("GET", blob, nil, http.StatusOK)
+		got, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("content roundtrip mismatch: bytes=%d err=%v", len(got), err)
+		}
+	})
+
+	t.Run("rejected reload preserves current owner", func(t *testing.T) {
+		secret := os.Getenv("APP_REGISTRY_HTTP_SECRET")
+		t.Setenv("APP_REGISTRY_HTTP_SECRET", "changed-secret-at-least-thirty-two-bytes")
+		if err := caddy.Load(config, true); err == nil {
+			t.Fatal("reload accepted competing registry configuration")
+		}
+		t.Setenv("APP_REGISTRY_HTTP_SECRET", secret)
+		response := requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+		defer response.Body.Close()
+		if response.StatusCode == http.StatusUnauthorized || response.StatusCode >= 500 {
+			t.Fatalf("rejected reload disrupted the active owner: %d", response.StatusCode)
+		}
+	})
+
 	runDockerProtocol(t, databasePath, port)
 
 	verifier := sha256.Sum256([]byte(tokenResponse.Token))
-	db, err = sql.Open("sqlite", databasePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`UPDATE registry_access_tokens SET service = 'other' WHERE verifier = ?`, verifier[:]); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
+	fixtureExec(t, fixtureDB, `UPDATE registry_access_tokens SET service = ? WHERE verifier = ?`, "other", verifier[:])
 	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("bearer bound to a different service was accepted: status=%d", response.StatusCode)
 	}
 	response.Body.Close()
 
-	db, err = sql.Open("sqlite", databasePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`UPDATE registry_access_tokens SET service = 'registry' WHERE verifier = ?`, verifier[:]); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
+	fixtureExec(t, fixtureDB, `UPDATE registry_access_tokens SET service = ? WHERE verifier = ?`, "registry", verifier[:])
 	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
 	if response.StatusCode == http.StatusUnauthorized {
 		t.Fatal("restored service-bound bearer was not accepted")
 	}
 	response.Body.Close()
 
-	db, err = sql.Open("sqlite", databasePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`UPDATE registry_access_tokens SET expires_at = ? WHERE verifier = ?`, time.Now().Add(-time.Second).Unix(), verifier[:]); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
+	fixtureExec(t, fixtureDB, `UPDATE registry_access_tokens SET expires_at = ? WHERE verifier = ?`, time.Now().Add(-time.Second).Unix(), verifier[:])
 	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expired bearer was accepted: status=%d", response.StatusCode)
 	}
 	response.Body.Close()
 
-	db, err = sql.Open("sqlite", databasePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`DROP TABLE registry_personal_access_tokens`); err != nil {
-		t.Fatal(err)
-	}
-	db.Close()
+	fixtureExec(t, fixtureDB, `DROP TABLE registry_personal_access_tokens`)
 	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusUnauthorized {
@@ -374,20 +446,41 @@ localhost:%d {
 
 func seedPATFixture(t *testing.T, path, id, secret, subject, scope string, expires time.Time) {
 	t.Helper()
+	db := openRegistryFixture(t, path)
+	hash := sha256.Sum256([]byte(secret))
+	fixtureExec(t, db, `INSERT INTO registry_personal_access_tokens(id, secret_hash, subject, expires_at, scope_ceiling)
+		VALUES(?,?,?,?,?)`, id, hash[:], subject, expires.Unix(), scope)
+}
+
+func openRegistryFixture(t *testing.T, path string) *sql.DB {
+	t.Helper()
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS registry_personal_access_tokens (
-		id TEXT PRIMARY KEY, secret_hash BLOB NOT NULL, subject TEXT NOT NULL,
-		expires_at INTEGER NOT NULL, scope_ceiling TEXT NOT NULL, revoked_at INTEGER
-	)`); err != nil {
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return db
+}
+
+func fixtureExec(t *testing.T, db *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
 		t.Fatal(err)
 	}
-	hash := sha256.Sum256([]byte(secret))
-	if _, err := db.Exec(`INSERT INTO registry_personal_access_tokens(id, secret_hash, subject, expires_at, scope_ceiling)
-		VALUES(?,?,?,?,?)`, id, hash[:], subject, expires.Unix(), scope); err != nil {
+}
+
+func migrateRegistryFixture(t *testing.T, path string) {
+	t.Helper()
+	conn, err := db.Open(db.Config{URL: "sqlite:" + path}, sqlite.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := (db.Migrator{DB: conn, Migrations: migrations.All}).Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -409,7 +502,7 @@ func runDockerProtocol(t *testing.T, databasePath string, port int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	registry := fmt.Sprintf("localhost:%d", port)
-	image := registry + "/docker-fixture:missing"
+	image := registry + "/docker-fixture:roundtrip"
 	configDir := t.TempDir()
 	t.Setenv("DOCKER_CONFIG", configDir)
 	defer func() {
@@ -422,12 +515,72 @@ func runDockerProtocol(t *testing.T, databasePath string, port int) {
 	if output, err := login.CombinedOutput(); err != nil {
 		t.Fatalf("docker login failed: %v\n%s", err, output)
 	}
+	var rootfs bytes.Buffer
+	archive := tar.NewWriter(&rootfs)
+	content := []byte("real Docker push and pull through Laravel\n")
+	if err := archive.WriteHeader(&tar.Header{Name: "fixture.txt", Mode: 0644, Size: int64(len(content))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := archive.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	importImage := exec.CommandContext(ctx, "docker", "import", "-", image)
+	importImage.Stdin = &rootfs
+	if output, err := importImage.CombinedOutput(); err != nil {
+		t.Fatalf("docker import: %v\n%s", err, output)
+	}
+	push := exec.CommandContext(ctx, "docker", "push", image)
+	if output, err := push.CombinedOutput(); err != nil {
+		t.Fatalf("docker push: %v\n%s", err, output)
+	}
+	if output, err := exec.CommandContext(ctx, "docker", "image", "rm", image).CombinedOutput(); err != nil {
+		t.Fatalf("docker remove local image: %v\n%s", err, output)
+	}
 	pull := exec.CommandContext(ctx, "docker", "pull", image)
 	pull.Env = append(os.Environ(), "DOCKER_CONFIG="+configDir)
 	output, err := pull.CombinedOutput()
-	if err == nil || (!strings.Contains(string(output), "manifest unknown") && !strings.Contains(string(output), "not found")) {
-		t.Fatalf("docker pull did not complete an authenticated scope exchange before the empty-repository response: err=%v\n%s", err, output)
+	if err != nil {
+		t.Fatalf("docker pull: %v\n%s", err, output)
 	}
+	saved, err := exec.CommandContext(ctx, "docker", "save", image).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	outer := tar.NewReader(bytes.NewReader(saved))
+	for {
+		_, err := outer.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry, err := io.ReadAll(outer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(entry, content) {
+			found = true
+		}
+		if compressed, err := gzip.NewReader(bytes.NewReader(entry)); err == nil {
+			inflated, err := io.ReadAll(compressed)
+			compressed.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(inflated, content) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("pulled Docker image does not contain the original fixture content")
+	}
+	t.Log("real Docker login, push, remove, pull, and content verification passed")
 }
 
 func eventually(t *testing.T, timeout, interval time.Duration, condition func() bool) bool {

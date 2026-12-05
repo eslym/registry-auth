@@ -16,8 +16,8 @@
     "dependencies": {
         "@inertiajs/svelte": "^3.8.0",
         "@inertiajs/vite": "^3.8.0",
-        "@tailwindcss/vite": "^4.3.3",
         "@sveltejs/vite-plugin-svelte": "^6.2.1",
+        "@tailwindcss/vite": "^4.3.3",
         "svelte": "^5.0.0",
         "tailwindcss": "^4.3.3",
         "typescript": "^5.9.3",
