@@ -22,11 +22,19 @@ try {
         await page.getByLabel('Password').fill('correct horse registry staple');
         await page.getByRole('button', { name: 'Sign in' }).click();
         await page.waitForURL('**/dashboard');
-        await page.getByRole('heading', { name: 'Welcome, Administrator' }).waitFor();
+        await page.getByRole('heading', { name: 'Welcome back, Administrator' }).waitFor();
     }
 
     const inviteUrl = new URL(process.env.TEST_INVITATION!);
     const enrollmentURL = `${origin}/enroll#${inviteUrl.hash.slice(1)}`;
+    await page.goto(`${origin}/enroll#%ZZ`);
+    await page.getByLabel('Password', { exact: true }).fill('correct horse registry staple');
+    await page.getByLabel('Confirm password').fill('correct horse registry staple');
+    await page.getByRole('button', { name: 'Create account' }).click();
+    await page.getByRole('alert').waitFor();
+    assert.match(await page.getByRole('alert').innerText(), /invitation link is malformed/);
+    await page.goto(`${origin}/login`);
+
     const response = await page.goto(enrollmentURL);
     assert.equal(response?.status(), 200, 'initial enrollment HTML');
     assert.ok(await page.locator('#app').count(), 'Inertia root element');
@@ -53,7 +61,10 @@ try {
     assert.match(await page.getByRole('alert').innerText(), /Unable to sign in/);
 
     await signIn();
-    assert.equal(await page.getByRole('link', { name: 'Dashboard' }).count(), 1);
+    assert.equal(await page.getByRole('link', { name: 'Home' }).count(), 1);
+    await page.getByRole('button', { name: 'Use dark theme' }).click();
+    await page.getByRole('button', { name: 'Use light theme' }).waitFor();
+    await page.getByRole('button', { name: 'Use light theme' }).click();
     assert.equal(await page.getByRole('status').innerText(), 'Signed in successfully.');
     await page.locator('header').getByText('Administrator').waitFor();
 
@@ -66,7 +77,7 @@ try {
 
     await waitForContinue('SESSION_READY');
     await page.reload();
-    await page.getByRole('heading', { name: 'Welcome, Administrator' }).waitFor();
+    await page.getByRole('heading', { name: 'Welcome back, Administrator' }).waitFor();
 
     const mismatch = await page.evaluate(async () => {
         const result = await fetch('/dashboard', {
@@ -85,7 +96,7 @@ try {
     await page.waitForURL('**/login');
     await page.goBack();
     await page.waitForURL('**/login');
-    assert.equal(await page.getByRole('heading', { name: 'Welcome, Administrator' }).count(), 0);
+    assert.equal(await page.getByRole('heading', { name: 'Welcome back, Administrator' }).count(), 0);
     await signIn();
     await waitForContinue('ABSOLUTE_READY');
     await page.reload();
