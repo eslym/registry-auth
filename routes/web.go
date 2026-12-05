@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/handlers/dashboard"
+	"app/handlers/enrollmentinvitations"
 	"app/handlers/enrollmentrequests"
 	"app/handlers/enrollments"
 	"app/handlers/loginrequests"
@@ -36,7 +37,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Post("/users", users.Store)
 		route.Put("/users/{user}", users.Update)
 		route.Delete("/users/{user}", users.Destroy)
-		route.Post("/users/{user}/invitations", users.Invite)
+		route.Post("/users/{user}/invitations", enrollmentinvitations.Store)
 	})
 
 	route.Fallback(func(*web.Request) *web.Response {

@@ -171,9 +171,27 @@ func TestUserAdministrationProtectsLastEnabledAdministrator(t *testing.T) {
 		AssertRedirectBack()
 	client.AssertModelExists(&admin)
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": admin.Email, "target": admin.Email, "event": "user.disabled", "outcome": "rejected_last_administrator",
+		"actor": admin.Email, "target": "user:" + strconv.FormatInt(admin.ID, 10) + " (" + admin.Email + ")",
+		"event": "user.disabled", "outcome": "rejected_last_administrator",
 	})
 	client.AssertDatabaseHas("security_audit_events", db.Values{
 		"actor": admin.Email, "target": admin.Email, "event": "user.deleted", "outcome": "rejected_last_administrator",
+	})
+}
+
+func TestUserEmailChangesKeepAuditTargetIdentifiable(t *testing.T) {
+	client := tests.New(t)
+	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	user := client.Create(factories.User)
+	newEmail := "renamed@example.test"
+
+	client.ActingAs(&admin).From("/users").Put("/users/"+strconv.FormatInt(user.ID, 10), url.Values{
+		"name": {user.Name}, "email": {newEmail}, "administrator": {"false"}, "disabled": {"false"},
+	}).AssertRedirect("/users").AssertOK()
+
+	client.AssertDatabaseHas("users", db.Values{"id": user.ID, "email": newEmail})
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor": admin.Email, "target": "user:" + strconv.FormatInt(user.ID, 10) + " (" + newEmail + ")",
+		"event": "user.updated", "outcome": "success",
 	})
 }

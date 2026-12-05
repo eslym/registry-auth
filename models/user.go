@@ -26,6 +26,12 @@ func CurrentUser(ctx context.Context) *User {
 	return auth.User[User](ctx)
 }
 
+func AdministerUsers() auth.Ability[User] {
+	return func(_ context.Context, user *User) error {
+		return auth.Allow(user.Administrator)
+	}
+}
+
 type Users struct {
 	auth.ModelUsers[User]
 }

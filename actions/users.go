@@ -18,17 +18,24 @@ import (
 var ErrLastEnabledAdministrator = errors.New("the last enabled administrator cannot be removed")
 var ErrUserAlreadyEnrolled = errors.New("this user has already established browser credentials")
 
-func CreateUser(ctx context.Context, actor *models.User, name, email string, administrator bool, lifetime time.Duration) (models.User, string, error) {
-	email = strings.ToLower(strings.TrimSpace(email))
-	name = strings.TrimSpace(name)
-	address, err := mail.ParseAddress(email)
-	if err != nil || address.Address != email || name == "" || lifetime <= 0 {
+type UserDetails struct {
+	Name          string
+	Email         string
+	Administrator bool
+	Disabled      bool
+}
+
+func CreateUser(ctx context.Context, actor *models.User, details UserDetails, lifetime time.Duration) (models.User, string, error) {
+	details.Email = strings.ToLower(strings.TrimSpace(details.Email))
+	details.Name = strings.TrimSpace(details.Name)
+	address, err := mail.ParseAddress(details.Email)
+	if err != nil || address.Address != details.Email || details.Name == "" || lifetime <= 0 {
 		return models.User{}, "", errors.New("invalid account details")
 	}
 	var user models.User
 	var invitation string
 	err = db.Transaction(ctx, func(ctx context.Context) error {
-		user = models.User{Name: name, Email: email, Password: "OPAQUE-only:" + randomCredential(), Administrator: administrator}
+		user = models.User{Name: details.Name, Email: details.Email, Password: "OPAQUE-only:" + randomCredential(), Administrator: details.Administrator, Disabled: details.Disabled}
 		if err := model.Create(ctx, &user); err != nil {
 			return err
 		}
@@ -48,27 +55,29 @@ func CreateUser(ctx context.Context, actor *models.User, name, email string, adm
 	return user, invitation, nil
 }
 
-func UpdateUser(ctx context.Context, actor *models.User, user *models.User, name, email string, administrator, disabled bool) error {
-	email = strings.ToLower(strings.TrimSpace(email))
-	name = strings.TrimSpace(name)
-	address, err := mail.ParseAddress(email)
-	if err != nil || address.Address != email || name == "" {
+func UpdateUser(ctx context.Context, actor *models.User, user *models.User, details UserDetails) error {
+	details.Email = strings.ToLower(strings.TrimSpace(details.Email))
+	details.Name = strings.TrimSpace(details.Name)
+	address, err := mail.ParseAddress(details.Email)
+	if err != nil || address.Address != details.Email || details.Name == "" {
 		return errors.New("invalid account details")
 	}
 
 	event := "user.updated"
-	if !user.Disabled && disabled {
+	if !user.Disabled && details.Disabled {
 		event = "user.disabled"
-	} else if user.Administrator && !administrator {
+	} else if user.Administrator && !details.Administrator {
 		event = "user.demoted"
 	}
 
+	previousTarget := fmt.Sprintf("user:%d (%s)", user.ID, user.Email)
+	target := fmt.Sprintf("user:%d (%s)", user.ID, details.Email)
 	err = db.Transaction(ctx, func(ctx context.Context) error {
-		if user.Email != email {
-			if _, err := db.Exec(ctx, "UPDATE registry_personal_access_tokens SET subject = ? WHERE subject = ?", email, user.Email); err != nil {
+		if user.Email != details.Email {
+			if _, err := db.Exec(ctx, "UPDATE registry_personal_access_tokens SET subject = ? WHERE subject = ?", details.Email, user.Email); err != nil {
 				return err
 			}
-			if _, err := db.Exec(ctx, "UPDATE registry_access_tokens SET subject = ? WHERE subject = ?", email, user.Email); err != nil {
+			if _, err := db.Exec(ctx, "UPDATE registry_access_tokens SET subject = ? WHERE subject = ?", details.Email, user.Email); err != nil {
 				return err
 			}
 		}
@@ -79,8 +88,8 @@ func UpdateUser(ctx context.Context, actor *models.User, user *models.User, name
 				(? = 1 AND ? = 0) OR administrator = 0 OR disabled = 1 OR
 				(SELECT COUNT(*) FROM users WHERE administrator = 1 AND disabled = 0) > 1
 			)`,
-			name, email, administrator, disabled, date.Now(ctx), user.ID,
-			administrator, disabled,
+			details.Name, details.Email, details.Administrator, details.Disabled, date.Now(ctx), user.ID,
+			details.Administrator, details.Disabled,
 		)
 		if err != nil {
 			return fmt.Errorf("update user: %w", err)
@@ -92,10 +101,10 @@ func UpdateUser(ctx context.Context, actor *models.User, user *models.User, name
 		if changed == 0 {
 			return ErrLastEnabledAdministrator
 		}
-		return AuditAuthentication(ctx, actor.Email, user.Email, event, "success")
+		return AuditAuthentication(ctx, actor.Email, target, event, "success")
 	})
 	if errors.Is(err, ErrLastEnabledAdministrator) {
-		if auditErr := AuditAuthentication(ctx, actor.Email, user.Email, event, "rejected_last_administrator"); auditErr != nil {
+		if auditErr := AuditAuthentication(ctx, actor.Email, previousTarget, event, "rejected_last_administrator"); auditErr != nil {
 			return fmt.Errorf("record rejected user update: %w", auditErr)
 		}
 		return err

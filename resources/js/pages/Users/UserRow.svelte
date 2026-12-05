@@ -16,12 +16,20 @@
     type EditData = { name: string; email: string; administrator: boolean; disabled: boolean };
 
     let { user, currentUser }: Props = $props();
-    let editForm = untrack(() => useForm<EditData>({
-        name: user.name,
-        email: user.email,
-        administrator: user.administrator,
-        disabled: user.disabled
-    }));
+    let editForm = useForm<EditData>({ name: '', email: '', administrator: false, disabled: false });
+    let lastSyncedUser: User | undefined;
+    $effect(() => {
+        if (user === lastSyncedUser) return;
+
+        const previous = lastSyncedUser;
+        untrack(() => {
+            if (!previous || editForm.name === previous.name) editForm.name = user.name;
+            if (!previous || editForm.email === previous.email) editForm.email = user.email;
+            if (!previous || editForm.administrator === previous.administrator) editForm.administrator = user.administrator;
+            if (!previous || editForm.disabled === previous.disabled) editForm.disabled = user.disabled;
+        });
+        lastSyncedUser = user;
+    });
     let invitationForm = useForm({});
     let deletionForm = useForm({});
 

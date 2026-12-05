@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
@@ -29,8 +30,8 @@ type UserData struct {
 
 func Index(r *web.Request) *web.Response {
 	actor := models.CurrentUser(r)
-	if actor == nil || !actor.Administrator {
-		return web.Abort(403)
+	if err := auth.Authorize(r, models.AdministerUsers()); err != nil {
+		return web.Fail(err)
 	}
 	records, err := model.Query[models.User]().OrderBy("name").OrderBy("id").Get(r)
 	if err != nil {
@@ -71,7 +72,9 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	created, token, err := actions.CreateUser(r, actor, form.Name, form.Email, form.Administrator, services.From(r).InvitationLifetime)
+	created, token, err := actions.CreateUser(r, actor, actions.UserDetails{
+		Name: form.Name, Email: form.Email, Administrator: form.Administrator,
+	}, services.From(r).InvitationLifetime)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -114,7 +117,9 @@ func Update(r *web.Request) *web.Response {
 	if conflict > 0 {
 		return web.Invalid("email", "That email address is already in use.")
 	}
-	err = actions.UpdateUser(r, actor, &target, form.Name, form.Email, form.Administrator, form.Disabled)
+	err = actions.UpdateUser(r, actor, &target, actions.UserDetails{
+		Name: form.Name, Email: form.Email, Administrator: form.Administrator, Disabled: form.Disabled,
+	})
 	if errors.Is(err, actions.ErrLastEnabledAdministrator) {
 		return web.Invalid("general", "The last enabled administrator cannot be disabled or demoted.")
 	}
@@ -145,34 +150,10 @@ func Destroy(r *web.Request) *web.Response {
 	return web.Redirect("/users")
 }
 
-func Invite(r *web.Request) *web.Response {
-	actor, denied := authorize(r)
-	if denied != nil {
-		return denied
-	}
-	target, err := model.FromRoute[models.User](r, "user")
-	if err != nil {
-		return web.Fail(err)
-	}
-	token, err := actions.IssueEnrollmentInvitation(r, actor, &target, services.From(r).InvitationLifetime)
-	if errors.Is(err, actions.ErrUserAlreadyEnrolled) {
-		return web.Invalid("general", "This account has already enrolled.")
-	}
-	if err != nil {
-		return web.Fail(err)
-	}
-	r.Session().Flash("invitation_url", enrollmentURL(services.From(r).RegistryConfig.ExternalURL, token))
-	inertia.Flash(r, "notification", "Enrollment invitation issued. Copy it before leaving this page.")
-	return web.Redirect("/users")
-}
-
 func authorize(r *web.Request) (*models.User, *web.Response) {
 	actor := models.CurrentUser(r)
-	if actor == nil {
-		return nil, web.Abort(401)
-	}
-	if !actor.Administrator {
-		return nil, web.Abort(403)
+	if err := auth.Authorize(r, models.AdministerUsers()); err != nil {
+		return nil, web.Fail(err)
 	}
 	return actor, nil
 }
