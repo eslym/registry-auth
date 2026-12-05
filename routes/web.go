@@ -13,6 +13,7 @@ import (
 	"app/handlers/enrollmentrequests"
 	"app/handlers/enrollments"
 	"app/handlers/loginrequests"
+	"app/handlers/users"
 	"app/handlers/websessions"
 	"app/handlers/welcome"
 	appmiddleware "app/middleware"
@@ -31,6 +32,11 @@ func Web(route *routing.Router, cfg *config.Config) {
 	route.Middleware(appmiddleware.BrowserAuthHeaders{}, auth.Authenticate{}).Group(func(route *routing.Router) {
 		route.Get("/dashboard", dashboard.Show).Name("dashboard")
 		route.Post("/logout", websessions.Destroy)
+		route.Get("/users", users.Index)
+		route.Post("/users", users.Store)
+		route.Put("/users/{user}", users.Update)
+		route.Delete("/users/{user}", users.Destroy)
+		route.Post("/users/{user}/invitations", users.Invite)
 	})
 
 	route.Fallback(func(*web.Request) *web.Response {

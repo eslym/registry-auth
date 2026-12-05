@@ -298,6 +298,13 @@ localhost:%d {
 		t.Fatalf("opaque fixture bearer was not authorized through HTTPS: status=%d body=%q", response.StatusCode, body)
 	}
 	response.Body.Close()
+	fixtureUpdate(t, fixtureDB, "users", "email", "fixture-user", db.Values{"disabled": true})
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("disabled account retained an issued registry bearer: status=%d", response.StatusCode)
+	}
+	response.Body.Close()
+	fixtureUpdate(t, fixtureDB, "users", "email", "fixture-user", db.Values{"disabled": false})
 
 	request, err = http.NewRequest(http.MethodPost, fmt.Sprintf("https://localhost:%d/v2/", port), nil)
 	if err != nil {
@@ -463,10 +470,18 @@ localhost:%d {
 
 func seedPATFixture(t *testing.T, path, id, secret, subject, scope string, expires time.Time) {
 	t.Helper()
-	db := openRegistryFixture(t, path)
+	database := openRegistryFixture(t, path)
+	if _, err := model.Query[models.User]().WhereEq("email", subject).First(database.Context(t.Context())); db.IsNotFound(err) {
+		user := models.User{Name: subject, Email: subject, Password: "OPAQUE-only:test"}
+		if err := model.Create(database.Context(t.Context()), &user); err != nil {
+			t.Fatal(err)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
 	hash := sha256.Sum256([]byte(secret))
 	pat := models.RegistryPersonalAccessToken{ID: id, SecretHash: hash[:], Subject: subject, ExpiresAt: expires.Unix(), ScopeCeiling: scope}
-	if err := model.Create(db.Context(t.Context()), &pat); err != nil {
+	if err := model.Create(database.Context(t.Context()), &pat); err != nil {
 		t.Fatal(err)
 	}
 }

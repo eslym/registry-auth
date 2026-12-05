@@ -58,10 +58,11 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 	ctx := c.db.Context(r.Context())
 	records, err := model.Query[models.RegistryAuthorizationRecord]().
 		Join("registry_personal_access_tokens", "registry_personal_access_tokens.id", "=", "parent_id").
+		Join("users", "users.email", "=", "registry_personal_access_tokens.subject").
 		Select("registry_access_tokens.verifier", "registry_access_tokens.subject", "registry_access_tokens.service", "registry_access_tokens.expires_at",
 			"registry_access_tokens.scope_ceiling", "registry_personal_access_tokens.scope_ceiling as parent_scope_ceiling",
 			"registry_personal_access_tokens.expires_at as parent_expires_at", "registry_personal_access_tokens.revoked_at as parent_revoked_at").
-		WhereEq("registry_access_tokens.verifier", sum[:]).Limit(1).Get[models.RegistryAuthorizationRecord](ctx)
+		WhereEq("registry_access_tokens.verifier", sum[:]).WhereEq("users.disabled", false).Limit(1).Get[models.RegistryAuthorizationRecord](ctx)
 	if err != nil {
 		return fail("authorization database unavailable")
 	}

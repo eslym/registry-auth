@@ -57,6 +57,13 @@ func issueToken(ctx context.Context, parentID, password string, requested []Scop
 	if parent.RevokedAt != nil || now.Unix() >= parent.ExpiresAt {
 		return TokenResponse{}, ErrInvalidPAT
 	}
+	_, err = model.Query[models.User]().WhereEq("email", parent.Subject).WhereEq("disabled", false).First(ctx)
+	if db.IsNotFound(err) {
+		return TokenResponse{}, ErrInvalidPAT
+	}
+	if err != nil {
+		return TokenResponse{}, fmt.Errorf("read credential owner: %w", err)
+	}
 	available, err := parseScopes(strings.Fields(parent.ScopeCeiling))
 	if err != nil {
 		return TokenResponse{}, fmt.Errorf("parse parent scope ceiling: %w", err)

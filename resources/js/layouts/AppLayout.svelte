@@ -4,7 +4,7 @@
     import type { Snippet } from 'svelte';
 
     let { children }: { children: Snippet } = $props();
-    const page = usePage<{ auth: { user: { name: string; email: string } | null }; flash: Record<string, unknown> }>();
+    const page = usePage<{ auth: { user: { name: string; email: string; administrator: boolean } | null }; flash: Record<string, unknown> }>();
     let dark = $state(false);
 
     onMount(() => {
@@ -29,6 +29,9 @@
             {#if page.props.auth?.user}
                 <nav aria-label="Main navigation" class="flex items-center gap-3 text-sm">
                     <Link href="/dashboard" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Home</Link>
+                    {#if page.props.auth.user.administrator}
+                        <Link href="/users" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Users</Link>
+                    {/if}
                     <span class="hidden text-slate-600 sm:inline dark:text-slate-300">{page.props.auth.user.name}</span>
                     <button type="button" onclick={toggleTheme} aria-label={dark ? 'Use light theme' : 'Use dark theme'} class="rounded-md border border-slate-300 px-3 py-1.5 hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-800">
                         {dark ? '☀' : '☾'}<span class="sr-only">Toggle theme</span>

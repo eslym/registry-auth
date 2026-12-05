@@ -229,6 +229,7 @@ func runBrowserAcrossReload(t *testing.T, p *registryProcess, invitation string)
 			p.start()
 			p.waitHealthy()
 			restarted = true
+		case "DELETE_USER_READY":
 		case "DISABLED_READY":
 			fixtureConn := openRegistryFixture(t, p.root+"/app.sqlite")
 			fixtureUpdate(t, fixtureConn, "users", "", nil, db.Values{"disabled": true})
@@ -236,7 +237,7 @@ func runBrowserAcrossReload(t *testing.T, p *registryProcess, invitation string)
 			output.WriteString(line + "\n")
 			continue
 		}
-		if line == "SESSION_READY" || line == "DISABLED_READY" {
+		if line == "SESSION_READY" || line == "DELETE_USER_READY" || line == "DISABLED_READY" {
 			_, _ = io.WriteString(stdin, "continue\n")
 		}
 	}

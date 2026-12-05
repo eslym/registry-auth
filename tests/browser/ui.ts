@@ -10,6 +10,7 @@ const browser = await chromium.launch({
 const page = await browser.newPage({ ignoreHTTPSErrors: true });
 const origin = process.env.TEST_ORIGIN!;
 const authResponses: string[] = [];
+page.on('pageerror', (error) => console.error(`PAGE_ERROR: ${error.stack}`));
 page.on('response', (response) => {
     if (/\/enrollment-requests$|\/enroll$/.test(response.url())) {
         authResponses.push(`${new URL(response.url()).pathname}:${response.status()}`);
@@ -75,9 +76,98 @@ try {
         await resume;
     }
 
+    const usersPage = await page.goto(`${origin}/users`);
+    if (usersPage?.status() !== 200) {
+        throw new Error(`users page returned ${usersPage?.status()}: ${await page.locator('body').innerText()}`);
+    }
+    if ((await page.getByRole('heading', { name: 'Users', exact: true }).count()) === 0) {
+        throw new Error(`users page did not render at ${page.url()}: ${await page.content()}`);
+    }
+    const adminRow = page.locator('tbody tr').first();
+    await adminRow.getByLabel('Disable Administrator').check();
+    const safeguardResponse = page.waitForResponse(
+        (response) => response.request().method() === 'PUT' && new URL(response.url()).pathname.startsWith('/users/'),
+    );
+    await adminRow.getByRole('button', { name: 'Save changes' }).click();
+    await safeguardResponse;
+    const safeguardAlert = adminRow.getByRole('alert');
+    await safeguardAlert.waitFor();
+    assert.match(await safeguardAlert.innerText(), /last enabled administrator/i);
+    assert.equal(await page.getByRole('button', { name: 'Delete user' }).first().isDisabled(), true);
+
+    const createForm = page.locator('form').first();
+    await createForm.getByLabel('Name').fill('Ordinary User');
+    await createForm.getByLabel('Email').fill('admin@example.test');
+    await createForm.getByRole('button', { name: 'Create user' }).click();
+    await createForm.getByText(/already been taken|already has been taken/i).waitFor();
+
+    await createForm.getByLabel('Name').fill('Ordinary User');
+    await createForm.getByLabel('Email').fill('ordinary@example.test');
+    await createForm.getByRole('button', { name: 'Create user' }).click();
+    const invitationField = page.getByRole('textbox', { name: 'One-time invitation URL' });
+    await invitationField.waitFor();
+    try {
+        await page.waitForFunction(
+            () =>
+                Array.from(document.querySelectorAll<HTMLInputElement>('tbody tr input[name="email"]')).some(
+                    (input) => input.value === 'ordinary@example.test',
+                ),
+            { timeout: 5000 },
+        );
+    } catch {
+        const emails = await page
+            .locator('tbody tr input[name="email"]')
+            .evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).value));
+        throw new Error(`provisioned user row missing, inputs=${JSON.stringify(emails)}: ${await page.content()}`);
+    }
+    const ordinaryRowIndex = await page
+        .locator('tbody tr input[name="email"]')
+        .evaluateAll((inputs) =>
+            inputs.findIndex((input) => (input as HTMLInputElement).value === 'ordinary@example.test'),
+        );
+    assert.notEqual(ordinaryRowIndex, -1, 'newly provisioned user appears in the administration list');
+    const ordinaryInvitation = await invitationField.inputValue();
+    const ordinaryPage = await browser.newPage({ ignoreHTTPSErrors: true });
+    await ordinaryPage.goto(ordinaryInvitation);
+    await ordinaryPage.getByLabel('Password', { exact: true }).fill('ordinary user password');
+    await ordinaryPage.getByLabel('Confirm password').fill('ordinary user password');
+    await ordinaryPage.getByRole('button', { name: 'Create account' }).click();
+    await ordinaryPage
+        .getByRole('status')
+        .filter({ hasText: /account is ready/ })
+        .waitFor();
+    await ordinaryPage.waitForURL('**/login');
+    await ordinaryPage.getByLabel('Email').fill('ordinary@example.test');
+    await ordinaryPage.getByLabel('Password').fill('ordinary user password');
+    await ordinaryPage.getByRole('button', { name: 'Sign in' }).click();
+    await ordinaryPage.waitForURL('**/dashboard');
+    const deniedAdminPage = await ordinaryPage.goto(`${origin}/users`);
+    assert.equal(deniedAdminPage?.status(), 403, 'ordinary users cannot view account administration');
+
+    await waitForContinue('DELETE_USER_READY');
+    page.once('dialog', (dialog) => dialog.accept());
+    const deleteResponse = page.waitForResponse(
+        (response) =>
+            response.request().method() === 'DELETE' && new URL(response.url()).pathname.startsWith('/users/'),
+    );
+    await page.locator('tbody tr').nth(ordinaryRowIndex).getByRole('button', { name: 'Delete user' }).click();
+    const deleted = await deleteResponse;
+    if (deleted.status() >= 400) {
+        throw new Error(`delete user returned ${deleted.status()}: ${await page.content()}`);
+    }
+    await page.getByRole('status').filter({ hasText: 'User deleted.' }).waitFor();
+    await ordinaryPage.reload();
+    await ordinaryPage.waitForURL('**/login');
+    await ordinaryPage.close();
+
+    await page.goto(`${origin}/dashboard`);
     await waitForContinue('SESSION_READY');
     await page.reload();
-    await page.getByRole('heading', { name: 'Welcome back, Administrator' }).waitFor();
+    if ((await page.getByRole('heading', { name: 'Welcome back, Administrator' }).count()) === 0) {
+        throw new Error(
+            `administrator session did not survive reload at ${page.url()}: ${await page.locator('body').innerText()}`,
+        );
+    }
 
     const mismatch = await page.evaluate(async () => {
         const result = await fetch('/dashboard', {

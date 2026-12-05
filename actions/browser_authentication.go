@@ -82,6 +82,22 @@ func AuditAuthentication(ctx context.Context, actor, target, event, outcome stri
 	return model.Create(ctx, &audit)
 }
 
+func NewEnrollmentInvitation(ctx context.Context, userID int64, lifetime time.Duration) (string, error) {
+	if lifetime <= 0 {
+		return "", errors.New("invitation lifetime must be positive")
+	}
+	token := randomCredential()
+	invitation := models.EnrollmentInvitation{
+		ID:        credentialVerifier(token),
+		UserID:    userID,
+		ExpiresAt: date.Now(ctx).Add(lifetime).Unix(),
+	}
+	if err := model.Create(ctx, &invitation); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
 func randomCredential() string {
 	value := make([]byte, 32)
 	if _, err := rand.Read(value); err != nil {
