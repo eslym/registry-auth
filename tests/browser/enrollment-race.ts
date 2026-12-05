@@ -12,7 +12,7 @@ try {
     const password = 'correct horse registry staple';
     const keyStretching = { 'argon2id-custom': { iterations: 1, memory: 65536, parallelism: 4 } } as const;
 
-    const attempts = await Promise.all(
+    const prepared = await Promise.all(
         [1, 2].map(async () => {
             const start = opaque.client.startRegistration({ password });
             const response = await browser.post('/enrollment-requests', {
@@ -27,20 +27,39 @@ try {
                 registrationResponse: challenge.value,
                 keyStretching,
             });
-            const enrollment = await browser.post('/enroll', {
-                data: { invitation, value: finish.registrationRecord },
-                headers,
-            });
-            return enrollment.status();
+            return finish.registrationRecord;
         }),
     );
 
-    assert.deepEqual(
-        attempts.sort((left, right) => left - right),
-        [200, 422],
-        'only one competing enrollment can consume the invitation',
+    // Keep both valid registration records ready before either consumes the invitation.
+    const outcomes = await Promise.all(
+        prepared.map((registrationRecord) =>
+            browser.post('/enroll', { data: { invitation, value: registrationRecord }, headers }),
+        ),
     );
-    console.log('PASS concurrent OPAQUE enrollment replay admits one client and rejects the other');
+    const statuses = outcomes.map((outcome) => outcome.status()).sort((left, right) => left - right);
+    assert.deepEqual(statuses, [200, 422], 'only one competing enrollment can consume the invitation');
+
+    const loginStart = opaque.client.startLogin({ password });
+    const challenge = await browser.post('/login-requests', {
+        data: { email: 'admin@example.test', value: loginStart.startLoginRequest },
+        headers,
+    });
+    assert.equal(challenge.status(), 200, 'the accepted enrollment creates a usable credential');
+    const loginResponse = await challenge.json();
+    const login = opaque.client.finishLogin({
+        password,
+        clientLoginState: loginStart.clientLoginState,
+        loginResponse: loginResponse.value,
+        keyStretching,
+    });
+    assert.ok(login, 'the winning enrollment can complete OPAQUE login');
+    const loggedIn = await browser.post('/login', {
+        data: { tx: loginResponse.tx, value: login.finishLoginRequest },
+        headers,
+    });
+    assert.equal(loggedIn.status(), 200, 'the winning enrollment establishes a browser session');
+    console.log('PASS synchronized competing OPAQUE enrollment admits one client, rejects one, and winner logs in');
 } finally {
     await browser.dispose();
 }

@@ -53,6 +53,7 @@ func newHTTPSApplicationWithEnv(t *testing.T, extraEnv map[string]string) *https
 		"APP_REGISTRY_STORAGE": "filesystem", "APP_REGISTRY_STORAGE_PATH": t.TempDir(),
 		"APP_REGISTRY_HTTP_SECRET": "deterministic-test-secret-at-least-32-bytes",
 		"APP_PUBLIC_ORIGIN":        origin,
+		"APP_ENROLLMENT_LIFETIME":  "",
 		"SESSION_DRIVER":           "memory", "CACHE_STORE": "memory", "QUEUE_CONNECTION": "sync",
 		"APP_KEY": "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
 	}
