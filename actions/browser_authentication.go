@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/mail"
-	"net/url"
 	"strings"
 	"time"
 
@@ -19,6 +18,7 @@ import (
 	"go.laravel.com/model"
 
 	"app/models"
+	"app/registry"
 )
 
 func BootstrapAdministrator(ctx context.Context, origin, name, email string, lifetime time.Duration) (string, error) {
@@ -26,9 +26,8 @@ func BootstrapAdministrator(ctx context.Context, origin, name, email string, lif
 	if err != nil || address.Address != email || len(email) > 254 || strings.TrimSpace(name) == "" || len(name) > 120 {
 		return "", errors.New("provide a valid email address and administrator name")
 	}
-	public, err := url.Parse(origin)
-	if err != nil || public.Scheme != "https" || public.Host == "" || public.RawQuery != "" || public.Fragment != "" || public.User != nil || (public.Path != "" && public.Path != "/") {
-		return "", errors.New("APP_PUBLIC_ORIGIN must be an HTTPS origin")
+	if err := registry.ValidatePublicOrigin(origin); err != nil {
+		return "", errors.New("APP_PUBLIC_ORIGIN must be an HTTPS origin or a loopback HTTP origin")
 	}
 	if lifetime <= 0 {
 		return "", errors.New("invitation lifetime must be positive")
@@ -49,24 +48,22 @@ func BootstrapAdministrator(ctx context.Context, origin, name, email string, lif
 	}
 	token := randomCredential()
 	err = db.Transaction(ctx, func(ctx context.Context) error {
-		result, err := db.Exec(ctx, "INSERT OR IGNORE INTO browser_auth_setup (id, key_material) VALUES (1, ?)", encrypted)
+		_, created, err := model.FirstOrCreate[models.BrowserAuthSetup](ctx,
+			db.Values{"id": int64(1)},
+			db.Values{"key_material": encrypted},
+		)
 		if err != nil {
 			return err
 		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if count != 1 {
+		if !created {
 			return errors.New("initial administrator enrollment has already been initiated")
 		}
 		user := models.User{Name: name, Email: strings.ToLower(email), Password: "OPAQUE-only:" + randomCredential(), Administrator: true}
 		if err := model.Create(ctx, &user); err != nil {
 			return err
 		}
-		_, err = db.Exec(ctx, `INSERT INTO enrollment_invitations (verifier, user_id, expires_at) VALUES (?, ?, ?)`,
-			credentialVerifier(token), user.ID, date.Now(ctx).Add(lifetime).Unix())
-		if err != nil {
+		invitation := models.EnrollmentInvitation{ID: credentialVerifier(token), UserID: user.ID, ExpiresAt: date.Now(ctx).Add(lifetime).Unix()}
+		if err := model.Create(ctx, &invitation); err != nil {
 			return err
 		}
 		return AuditAuthentication(ctx, "local-operator", user.Email, "bootstrap", "success")
@@ -81,9 +78,8 @@ func BootstrapAdministrator(ctx context.Context, origin, name, email string, lif
 }
 
 func AuditAuthentication(ctx context.Context, actor, target, event, outcome string) error {
-	_, err := db.Exec(ctx, `INSERT INTO security_audit_events (actor, target, event, outcome, occurred_at) VALUES (?, ?, ?, ?, ?)`,
-		actor, target, event, outcome, date.Now(ctx).Unix())
-	return err
+	audit := models.SecurityAuditEvent{Actor: actor, Target: target, Event: event, Outcome: outcome, OccurredAt: date.Now(ctx).Unix()}
+	return model.Create(ctx, &audit)
 }
 
 func randomCredential() string {

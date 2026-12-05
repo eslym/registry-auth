@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -12,7 +13,62 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/vite"
+
+	"app/database/factories"
+	"app/tests"
 )
+
+func TestBrowserAuthenticationResponsesAreNotStored(t *testing.T) {
+	client := tests.New(t)
+	client.Get("/enroll").AssertHeader("Cache-Control", "no-store").AssertHeader("Referrer-Policy", "no-referrer")
+	version, err := vite.From(client.Context()).ManifestHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.WithHeader("X-Inertia", "true").WithHeader("X-Inertia-Version", version).Get("/enroll").
+		AssertHeader("Cache-Control", "no-store").
+		AssertHeader("Referrer-Policy", "no-referrer")
+	loginResponse := client.Post("/login", url.Values{})
+	if len(loginResponse.Redirects) == 0 {
+		t.Fatal("expected the invalid login response to redirect back to the login form")
+	}
+	loginResponse.Redirects[0].
+		AssertHeader("Cache-Control", "no-store").
+		AssertHeader("Referrer-Policy", "no-referrer")
+	client.PostJSON("/login-requests", map[string]string{"email": "admin@example.test", "value": "invalid"}).
+		AssertHeader("Cache-Control", "no-store").
+		AssertHeader("Referrer-Policy", "no-referrer")
+	user := client.Create(factories.User)
+	client.ActingAs(&user).Get("/login").
+		AssertHeader("Cache-Control", "no-store").
+		AssertHeader("Referrer-Policy", "no-referrer")
+}
+
+func TestFrameworkSessionUsesConfiguredAndDefaultIdleLifetimes(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		testSessionIdleLifetime(t, nil, 12*time.Hour+time.Second)
+	})
+	t.Run("configured", func(t *testing.T) {
+		testSessionIdleLifetime(t, map[string]string{"APP_WEB_SESSION_IDLE": "30m"}, 30*time.Minute+time.Second)
+	})
+}
+
+func testSessionIdleLifetime(t *testing.T, env map[string]string, advance time.Duration) {
+	t.Helper()
+	var clientOptions []laraveltest.Option
+	if env != nil {
+		clientOptions = append(clientOptions, laraveltest.Env(env))
+	}
+	client := tests.New(t, clientOptions...)
+	browser := client.WithSession(map[string]any{"probe": "active"})
+
+	browser.Get("/login").AssertSessionHas("probe", "active")
+	browser.Travel(advance).Get("/login").AssertSessionMissing("probe")
+}
 
 func TestEnrollmentInvitationsHonorConfiguredLifetimeAndDefault(t *testing.T) {
 	t.Run("configured lifetime expires", func(t *testing.T) {
@@ -28,7 +84,7 @@ func TestEnrollmentInvitationsHonorConfiguredLifetimeAndDefault(t *testing.T) {
 
 func testInvitationLifetime(t *testing.T, lifetime string, advance time.Duration, wantStatus int) {
 	t.Helper()
-	extraEnv := map[string]string{}
+	extraEnv := map[string]string{"APP_WEB_SESSION_IDLE": "48h"}
 	if lifetime != "" {
 		extraEnv["APP_ENROLLMENT_LIFETIME"] = lifetime
 	}
@@ -125,12 +181,12 @@ func TestOPAQUECrossLanguageEnrollmentAndLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	invitation := strings.TrimSpace(string(output))
-	p.env = append(p.env, "APP_WEB_SESSION_IDLE=30m", "APP_WEB_SESSION_ABSOLUTE=2h")
+	p.env = append(p.env, "APP_WEB_SESSION_IDLE=30m")
 	p.start()
 	p.waitHealthy()
 	runBrowserAcrossReload(t, p, invitation)
-	db := openRegistryFixture(t, p.root+"/app.sqlite")
-	fixtureExec(t, db, "UPDATE users SET disabled = 0")
+	fixtureConn := openRegistryFixture(t, p.root+"/app.sqlite")
+	fixtureUpdate(t, fixtureConn, "users", "", nil, db.Values{"disabled": false})
 	test := exec.CommandContext(t.Context(), "bun", "tests/browser/protocol.ts")
 	test.Dir = "../.."
 	test.Env = append(os.Environ(), "TEST_ORIGIN="+p.origin, "TEST_INVITATION="+invitation)
@@ -173,20 +229,14 @@ func runBrowserAcrossReload(t *testing.T, p *registryProcess, invitation string)
 			p.start()
 			p.waitHealthy()
 			restarted = true
-		case "IDLE_READY":
-			db := openRegistryFixture(t, p.root+"/app.sqlite")
-			fixtureExec(t, db, "UPDATE web_sessions SET last_seen_at = ?", time.Now().Add(-time.Hour).Unix())
-		case "ABSOLUTE_READY":
-			db := openRegistryFixture(t, p.root+"/app.sqlite")
-			fixtureExec(t, db, "UPDATE web_sessions SET created_at = ?", time.Now().Add(-3*time.Hour).Unix())
 		case "DISABLED_READY":
-			db := openRegistryFixture(t, p.root+"/app.sqlite")
-			fixtureExec(t, db, "UPDATE users SET disabled = 1")
+			fixtureConn := openRegistryFixture(t, p.root+"/app.sqlite")
+			fixtureUpdate(t, fixtureConn, "users", "", nil, db.Values{"disabled": true})
 		default:
 			output.WriteString(line + "\n")
 			continue
 		}
-		if line == "SESSION_READY" || line == "IDLE_READY" || line == "ABSOLUTE_READY" || line == "DISABLED_READY" {
+		if line == "SESSION_READY" || line == "DISABLED_READY" {
 			_, _ = io.WriteString(stdin, "continue\n")
 		}
 	}

@@ -12,6 +12,7 @@ import (
 	"go.laravel.com/crypt"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/model"
 
 	"app/models"
 )
@@ -60,21 +61,37 @@ func Enroll(ctx context.Context, invitation, value string) error {
 		return rejectAuthentication(ctx, "unknown", "enrollment")
 	}
 	err = db.Transaction(ctx, func(ctx context.Context) error {
-		userID, err := db.SelectOne[int64](ctx, `UPDATE enrollment_invitations SET consumed_at = ?
-			WHERE verifier = ? AND consumed_at IS NULL AND expires_at > ? RETURNING user_id`,
-			date.Now(ctx).Unix(), credentialVerifier(invitation), date.Now(ctx).Unix())
+		now := date.Now(ctx).Unix()
+		record, err := model.Query[models.EnrollmentInvitation]().
+			WhereEq("verifier", credentialVerifier(invitation)).
+			WhereNull("consumed_at").WhereGt("expires_at", now).First(ctx)
 		if err != nil {
 			return ErrAuthentication
 		}
-		result, err := db.Exec(ctx, `UPDATE users SET opaque_record = ? WHERE id = ? AND disabled = 0 AND opaque_record IS NULL`, value, userID)
+		changed, err := model.Query[models.EnrollmentInvitation]().
+			WhereEq("verifier", record.ID).WhereNull("consumed_at").WhereGt("expires_at", now).
+			Update(ctx, db.Values{"consumed_at": now})
+		if err != nil {
+			return err
+		}
+		if changed != 1 {
+			return ErrAuthentication
+		}
+		user, err := model.Query[models.User]().WhereEq("id", record.UserID).
+			WhereEq("disabled", false).WhereNull("opaque_record").First(ctx)
+		if err != nil {
+			return ErrAuthentication
+		}
+		updated, err := model.Query[models.User]().WhereEq("id", user.ID).
+			WhereEq("disabled", false).WhereNull("opaque_record").
+			Update(ctx, db.Values{"opaque_record": value})
 		if err != nil {
 			return errors.New("could not save enrollment")
 		}
-		count, err := result.RowsAffected()
-		if err != nil || count != 1 {
+		if updated != 1 {
 			return ErrAuthentication
 		}
-		return AuditAuthentication(ctx, strconv.FormatInt(userID, 10), strconv.FormatInt(userID, 10), "enrollment", "success")
+		return AuditAuthentication(ctx, strconv.FormatInt(user.ID, 10), strconv.FormatInt(user.ID, 10), "enrollment", "success")
 	})
 	if err != nil {
 		return rejectAuthentication(ctx, "unknown", "enrollment")
@@ -95,7 +112,8 @@ func LoginResponse(ctx context.Context, email, value, binding string) (ProtocolM
 	if err != nil {
 		return ProtocolMessage{}, rejectAuthentication(ctx, "unknown", "login")
 	}
-	users, err := db.Select[models.User](ctx, `SELECT * FROM users WHERE email = ? AND disabled = 0 AND opaque_record IS NOT NULL`, strings.ToLower(email))
+	users, err := model.Query[models.User]().WhereEq("email", strings.ToLower(email)).
+		WhereEq("disabled", false).WhereNotNull("opaque_record").Get(ctx)
 	if err != nil {
 		return ProtocolMessage{}, errors.New("authentication unavailable")
 	}
@@ -130,16 +148,17 @@ func LoginResponse(ctx context.Context, email, value, binding string) (ProtocolM
 	}
 	tx := randomCredential()
 	err = db.Transaction(ctx, func(ctx context.Context) error {
-		if _, err := db.Exec(ctx, `DELETE FROM opaque_login_requests WHERE expires_at <= ? OR binding = ?`, date.Now(ctx).Unix(), credentialVerifier(binding)); err != nil {
+		now := date.Now(ctx).Unix()
+		if _, err := model.Query[models.OpaqueLoginRequest]().WhereLe("expires_at", now).
+			OrWhereEq("binding", credentialVerifier(binding)).Delete(ctx); err != nil {
 			return err
 		}
-		count, err := db.SelectOne[int64](ctx, "SELECT count(*) FROM opaque_login_requests")
+		count, err := model.Query[models.OpaqueLoginRequest]().Count(ctx)
 		if err != nil || count >= 1024 {
 			return errors.New("authentication busy")
 		}
-		_, err = db.Exec(ctx, `INSERT INTO opaque_login_requests (verifier, binding, user_id, expected_mac, expires_at) VALUES (?, ?, ?, ?, ?)`,
-			credentialVerifier(tx), credentialVerifier(binding), id, encrypted, date.Now(ctx).Add(5*time.Minute).Unix())
-		return err
+		pending := models.OpaqueLoginRequest{ID: credentialVerifier(tx), Binding: credentialVerifier(binding), UserID: id, ExpectedMAC: encrypted, ExpiresAt: date.Now(ctx).Add(5 * time.Minute).Unix()}
+		return model.Create(ctx, &pending)
 	})
 	if err != nil {
 		return ProtocolMessage{}, errors.New("authentication unavailable")
@@ -147,76 +166,80 @@ func LoginResponse(ctx context.Context, email, value, binding string) (ProtocolM
 	return ProtocolMessage{Value: base64.RawURLEncoding.EncodeToString(ke2.Serialize()), Tx: tx}, nil
 }
 
-func FinishLogin(ctx context.Context, tx, value, binding string) (*models.User, string, error) {
-	type pendingLogin struct {
-		UserID      *int64
-		ExpectedMac string
-	}
-	pending, err := db.SelectOne[pendingLogin](ctx, `DELETE FROM opaque_login_requests
-		WHERE verifier = ? AND binding = ? AND expires_at > ? RETURNING user_id, expected_mac`,
-		credentialVerifier(tx), credentialVerifier(binding), date.Now(ctx).Unix())
+func FinishLogin(ctx context.Context, tx, value, binding string) (*models.User, error) {
+	var pending models.OpaqueLoginRequest
+	err := db.Transaction(ctx, func(ctx context.Context) error {
+		now := date.Now(ctx).Unix()
+		record, err := model.Query[models.OpaqueLoginRequest]().
+			WhereEq("verifier", credentialVerifier(tx)).WhereEq("binding", credentialVerifier(binding)).
+			WhereGt("expires_at", now).First(ctx)
+		if err != nil {
+			return err
+		}
+		deleted, err := model.Query[models.OpaqueLoginRequest]().
+			WhereEq("verifier", record.ID).WhereEq("binding", credentialVerifier(binding)).
+			WhereGt("expires_at", now).Delete(ctx)
+		if err != nil || deleted != 1 {
+			return ErrAuthentication
+		}
+		pending = record
+		return nil
+	})
 	if err != nil {
-		return nil, "", rejectAuthentication(ctx, "unknown", "login")
+		return nil, rejectAuthentication(ctx, "unknown", "login")
 	}
 	server, err := opaqueServer(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	input, err := decodeMessage(value)
 	if err != nil {
-		return nil, "", rejectAuthentication(ctx, "unknown", "login")
+		return nil, rejectAuthentication(ctx, "unknown", "login")
 	}
 	ke3, err := server.Deserialize.KE3(input)
 	if err != nil {
-		return nil, "", rejectAuthentication(ctx, "unknown", "login")
+		return nil, rejectAuthentication(ctx, "unknown", "login")
 	}
-	encodedMac, err := crypt.DecryptString(ctx, pending.ExpectedMac)
+	encodedMac, err := crypt.DecryptString(ctx, pending.ExpectedMAC)
 	if err != nil {
-		return nil, "", errors.New("authentication unavailable")
+		return nil, errors.New("authentication unavailable")
 	}
 	mac, err := decodeMessage(encodedMac)
 	if err != nil {
-		return nil, "", errors.New("authentication unavailable")
+		return nil, errors.New("authentication unavailable")
 	}
 	defer clear(mac)
 	if err := server.LoginFinish(ke3, mac); err != nil || pending.UserID == nil {
-		return nil, "", rejectAuthentication(ctx, "unknown", "login")
+		return nil, rejectAuthentication(ctx, "unknown", "login")
 	}
-	users, err := db.Select[models.User](ctx, `SELECT * FROM users WHERE id = ? AND disabled = 0`, *pending.UserID)
-	if err != nil || len(users) != 1 {
-		return nil, "", rejectAuthentication(ctx, "unknown", "login")
-	}
-	user := users[0]
-	token := randomCredential()
-	err = db.Transaction(ctx, func(ctx context.Context) error {
-		_, err := db.Exec(ctx, `INSERT INTO web_sessions (verifier, user_id, created_at, last_seen_at) VALUES (?, ?, ?, ?)`,
-			credentialVerifier(token), user.ID, date.Now(ctx).Unix(), date.Now(ctx).Unix())
-		if err != nil {
-			return errors.New("authentication unavailable")
-		}
-		return AuditAuthentication(ctx, strconv.FormatInt(user.ID, 10), strconv.FormatInt(user.ID, 10), "login", "success")
-	})
+	user, err := model.Query[models.User]().WhereEq("id", *pending.UserID).WhereEq("disabled", false).First(ctx)
 	if err != nil {
-		return nil, "", err
+		return nil, rejectAuthentication(ctx, "unknown", "login")
 	}
-	return &user, token, nil
+	if err := AuditAuthentication(ctx, strconv.FormatInt(user.ID, 10), strconv.FormatInt(user.ID, 10), "login", "success"); err != nil {
+		return nil, errors.New("authentication unavailable")
+	}
+	return &user, nil
 }
 
 func invitedUser(ctx context.Context, invitation string) (int64, error) {
 	if len(invitation) != 43 {
 		return 0, ErrAuthentication
 	}
-	userID, err := db.SelectOne[int64](ctx, `SELECT i.user_id FROM enrollment_invitations i JOIN users u ON u.id = i.user_id
-		WHERE i.verifier = ? AND i.consumed_at IS NULL AND i.expires_at > ? AND u.disabled = 0 AND u.opaque_record IS NULL`,
-		credentialVerifier(invitation), date.Now(ctx).Unix())
-	return userID, err
+	record, err := model.Query[models.EnrollmentInvitation]().
+		Join("users", "users.id", "=", "user_id").
+		WhereEq("verifier", credentialVerifier(invitation)).WhereNull("consumed_at").
+		WhereGt("expires_at", date.Now(ctx).Unix()).WhereEq("users.disabled", false).
+		WhereNull("users.opaque_record").First(ctx)
+	return record.UserID, err
 }
 
 func opaqueServer(ctx context.Context) (*opaque.Server, error) {
-	encrypted, err := db.SelectOne[string](ctx, `SELECT key_material FROM browser_auth_setup WHERE id = 1`)
+	setup, err := model.Find[models.BrowserAuthSetup](ctx, int64(1))
 	if err != nil {
 		return nil, errors.New("authentication unavailable; local bootstrap is required")
 	}
+	encrypted := setup.KeyMaterial
 	encoded, err := crypt.DecryptString(ctx, encrypted)
 	if err != nil {
 		return nil, errors.New("could not unlock authentication setup")

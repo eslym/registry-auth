@@ -133,7 +133,7 @@ func TestRegistryStartupRejectsInvalidStorageSettings(t *testing.T) {
 	}{
 		{"unknown backend", []string{"APP_REGISTRY_STORAGE=unknown"}, "storage must be filesystem or s3"},
 		{"short HTTP secret", []string{"APP_REGISTRY_HTTP_SECRET=short"}, "secret must contain at least 32 bytes"},
-		{"unsafe public origin", []string{"APP_PUBLIC_ORIGIN=http://localhost"}, "external URL must be an HTTPS origin"},
+		{"unsafe public origin", []string{"APP_PUBLIC_ORIGIN=http://registry.example.test"}, "HTTPS except for loopback development origins"},
 		{"incomplete S3", []string{"APP_REGISTRY_STORAGE=s3", "APP_REGISTRY_S3_BUCKET=", "APP_REGISTRY_S3_REGION="}, "S3 bucket and region are required"},
 		{"unsafe S3 endpoint", []string{"APP_REGISTRY_STORAGE=s3", "APP_REGISTRY_S3_BUCKET=fixture", "APP_REGISTRY_S3_REGION=us-east-1", "APP_REGISTRY_S3_ENDPOINT=http://example.com"}, "S3 endpoint must be an HTTPS URL"},
 		{"incomplete S3 credentials", []string{"APP_REGISTRY_STORAGE=s3", "APP_REGISTRY_S3_BUCKET=fixture", "APP_REGISTRY_S3_REGION=us-east-1", "APP_REGISTRY_S3_ACCESS_KEY=only-one", "APP_REGISTRY_S3_SECRET_KEY="}, "keys must be provided together"},

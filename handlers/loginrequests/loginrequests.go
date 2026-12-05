@@ -2,6 +2,8 @@ package loginrequests
 
 import (
 	"app/actions"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 )
 
@@ -10,10 +12,17 @@ type Input struct {
 	Value string `json:"value"`
 }
 
+func (f *Input) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required, rule.Email, rule.Max(254)),
+		rule.Field(&f.Value, rule.Required, rule.Max(2048)),
+	)
+}
+
 func Store(r *web.Request) *web.Response {
-	input, err := r.Bind[Input]()
-	if err != nil || len(input.Email) == 0 || len(input.Email) > 254 {
-		return web.Invalid("email", "Enter your email address.")
+	input, err := r.Validate[Input]()
+	if err != nil {
+		return web.Fail(err)
 	}
 	message, err := actions.LoginResponse(r, input.Email, input.Value, r.Session().ID())
 	if err != nil {

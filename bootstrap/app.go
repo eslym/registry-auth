@@ -13,6 +13,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/inertia"
+	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
@@ -23,7 +24,6 @@ import (
 	"app/jobs"
 	"app/listeners"
 	"app/models"
-	appmiddleware "app/middleware"
 	"app/resources"
 	"app/routes"
 	"app/services"
@@ -36,7 +36,7 @@ func Options() laravel.Options {
 			cfg.Session.Encrypt = true
 			cfg.Session.HTTPOnly = true
 			cfg.Session.Secure = config.SecureAlways
-			cfg.Session.Lifetime = env.Value("APP_WEB_SESSION_ABSOLUTE", 7*24*time.Hour, time.ParseDuration)
+			cfg.Session.Lifetime = env.Value("APP_WEB_SESSION_IDLE", 12*time.Hour, time.ParseDuration)
 		},
 		Routes: laravel.Routes{
 			Web:      routes.Web,
@@ -57,14 +57,15 @@ func Options() laravel.Options {
 			Health: "/up",
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
-			m.Web.Append(appmiddleware.WebSession{}, auth.Session[models.User]{})
+			m.Web.Append(middleware.CacheHeaders{NoStore: true}, auth.Session[models.User]{})
 
 			m.Web.Append(inertia.Middleware{
-				Share:     share,
-				ErrorPage: "Error",
+				Share:          share,
+				ErrorPage:      "Error",
 				EncryptHistory: true,
 			})
 		},
+		Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
 		Views: resources.Views,
 
 		Drivers:    []db.Driver{sqlite.Driver},
@@ -90,8 +91,8 @@ func ConfigureCaddy() {
 
 func share(r *web.Request) (inertia.Props, error) {
 	return inertia.Props{
-		"name":   config.From(r).App.Name,
-		"status": r.Session().Get("status"),
+		"name":      config.From(r).App.Name,
+		"status":    r.Session().Get("status"),
 		"auth.user": models.CurrentUser(r),
 	}, nil
 }

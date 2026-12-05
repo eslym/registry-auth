@@ -2,20 +2,22 @@ package registry
 
 import (
 	"crypto/sha256"
-	"database/sql"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/distribution/distribution/v3/registry/auth"
 	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+
+	"app/models"
 )
 
 const TokenService = "registry"
 
 type opaqueController struct {
-	db      *sql.DB
+	db      *db.DB
 	realm   string
 	service string
 }
@@ -53,32 +55,32 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 		return fail("malformed_token")
 	}
 	sum := sha256.Sum256([]byte(raw))
-	var user, service, currentCeiling string
-	var expires int64
-	var ceiling string
-	var parentExpires int64
-	var revoked sql.NullInt64
-	err := c.db.QueryRowContext(r.Context(), `SELECT t.subject, t.service, t.expires_at, t.scope_ceiling, p.scope_ceiling, p.expires_at, p.revoked_at
-		FROM registry_access_tokens t JOIN registry_personal_access_tokens p ON p.id = t.parent_id
-		WHERE t.verifier = ?`, sum[:]).Scan(&user, &service, &expires, &ceiling, &currentCeiling, &parentExpires, &revoked)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fail("invalid_token")
-	}
+	ctx := c.db.Context(r.Context())
+	records, err := model.Query[models.RegistryAuthorizationRecord]().
+		Join("registry_personal_access_tokens", "registry_personal_access_tokens.id", "=", "parent_id").
+		Select("registry_access_tokens.verifier", "registry_access_tokens.subject", "registry_access_tokens.service", "registry_access_tokens.expires_at",
+			"registry_access_tokens.scope_ceiling", "registry_personal_access_tokens.scope_ceiling as parent_scope_ceiling",
+			"registry_personal_access_tokens.expires_at as parent_expires_at", "registry_personal_access_tokens.revoked_at as parent_revoked_at").
+		WhereEq("registry_access_tokens.verifier", sum[:]).Limit(1).Get[models.RegistryAuthorizationRecord](ctx)
 	if err != nil {
 		return fail("authorization database unavailable")
 	}
-	if service != c.service {
+	if len(records) == 0 {
+		return fail("invalid_token")
+	}
+	record := records[0]
+	if record.Service != c.service {
 		return fail("invalid_token")
 	}
 	now := date.Now(r.Context()).Unix()
-	if now >= expires || now >= parentExpires || revoked.Valid {
+	if now >= record.ExpiresAt || now >= record.ParentExpiresAt || record.ParentRevokedAt != nil {
 		return fail("invalid_token")
 	}
-	issuedScopes, err := parseScopes(strings.Fields(ceiling))
+	issuedScopes, err := parseScopes(strings.Fields(record.ScopeCeiling))
 	if err != nil {
 		return fail("invalid_token")
 	}
-	currentScopes, err := parseScopes(strings.Fields(currentCeiling))
+	currentScopes, err := parseScopes(strings.Fields(record.ParentScopeCeiling))
 	if err != nil {
 		return fail("invalid_token")
 	}
@@ -87,7 +89,7 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 			return fail("insufficient_scope")
 		}
 	}
-	return &auth.Grant{User: auth.UserInfo{Name: user}}, nil
+	return &auth.Grant{User: auth.UserInfo{Name: record.Subject}}, nil
 }
 
 func requestedScopes(access []auth.Access) string {

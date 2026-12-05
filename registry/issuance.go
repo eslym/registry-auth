@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -12,6 +11,10 @@ import (
 	"time"
 
 	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+
+	"app/models"
 )
 
 var ErrInvalidPAT = errors.New("invalid personal access token")
@@ -37,27 +40,24 @@ func (h *Handler) IssueToken(ctx context.Context, parentID, password string, sco
 	if err != nil {
 		return TokenResponse{}, ErrInvalidScope
 	}
-	return issueToken(ctx, h.tokenDB, parentID, password, requested)
+	return issueToken(h.tokenDB.Context(ctx), parentID, password, requested)
 }
 
-func issueToken(ctx context.Context, db *sql.DB, parentID, password string, requested []Scope) (TokenResponse, error) {
+func issueToken(ctx context.Context, parentID, password string, requested []Scope) (TokenResponse, error) {
 	now := date.Now(ctx)
 	sum := sha256.Sum256([]byte(password))
-	var subject, ceiling string
-	var expires int64
-	var revoked sql.NullInt64
-	err := db.QueryRowContext(ctx, `SELECT subject, expires_at, scope_ceiling, revoked_at
-		FROM registry_personal_access_tokens WHERE id = ? AND secret_hash = ?`, parentID, sum[:]).Scan(&subject, &expires, &ceiling, &revoked)
-	if errors.Is(err, sql.ErrNoRows) {
+	parent, err := model.Query[models.RegistryPersonalAccessToken]().
+		WhereEq("id", parentID).WhereEq("secret_hash", sum[:]).First(ctx)
+	if db.IsNotFound(err) {
 		return TokenResponse{}, ErrInvalidPAT
 	}
 	if err != nil {
 		return TokenResponse{}, fmt.Errorf("read parent credential: %w", err)
 	}
-	if revoked.Valid || now.Unix() >= expires {
+	if parent.RevokedAt != nil || now.Unix() >= parent.ExpiresAt {
 		return TokenResponse{}, ErrInvalidPAT
 	}
-	available, err := parseScopes(strings.Fields(ceiling))
+	available, err := parseScopes(strings.Fields(parent.ScopeCeiling))
 	if err != nil {
 		return TokenResponse{}, fmt.Errorf("parse parent scope ceiling: %w", err)
 	}
@@ -72,12 +72,12 @@ func issueToken(ctx context.Context, db *sql.DB, parentID, password string, requ
 	token := base64.RawURLEncoding.EncodeToString(secret[:])
 	verifier := sha256.Sum256([]byte(token))
 	tokenExpiry := now.Add(5 * time.Minute)
-	if parentExpiry := time.Unix(expires, 0); parentExpiry.Before(tokenExpiry) {
+	if parentExpiry := time.Unix(parent.ExpiresAt, 0); parentExpiry.Before(tokenExpiry) {
 		tokenExpiry = parentExpiry
 	}
 	scope := formatScopes(granted)
-	if _, err := db.ExecContext(ctx, `INSERT INTO registry_access_tokens(verifier, subject, service, parent_id, expires_at, scope_ceiling) VALUES(?,?,?,?,?,?)`,
-		verifier[:], subject, TokenService, parentID, tokenExpiry.Unix(), scope); err != nil {
+	tokenRecord := models.RegistryAccessToken{ID: verifier[:], Subject: parent.Subject, Service: TokenService, ParentID: parentID, ExpiresAt: tokenExpiry.Unix(), ScopeCeiling: scope}
+	if err := model.Create(ctx, &tokenRecord); err != nil {
 		return TokenResponse{}, fmt.Errorf("persist bearer: %w", err)
 	}
 	response := TokenResponse{Token: token, AccessToken: token, ExpiresIn: int(tokenExpiry.Sub(now).Seconds()), IssuedAt: now.UTC().Format(time.RFC3339), Scope: scope, Access: granted}

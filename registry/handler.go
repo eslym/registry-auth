@@ -2,10 +2,10 @@ package registry
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +20,9 @@ import (
 	_ "github.com/distribution/distribution/v3/registry/storage/driver/s3-aws"
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
+	"go.laravel.com/model"
+
+	"app/models"
 )
 
 func init() {
@@ -51,9 +54,8 @@ func (c Config) Validate() error {
 	if len(c.HTTPSecret) < 32 {
 		return fmt.Errorf("registry HTTP secret must contain at least 32 bytes")
 	}
-	u, err := url.ParseRequestURI(c.ExternalURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-		return fmt.Errorf("registry external URL must be an HTTPS origin without credentials, path, query, or fragment")
+	if err := ValidatePublicOrigin(c.ExternalURL); err != nil {
+		return err
 	}
 	if !strings.HasPrefix(c.DatabaseURL, "sqlite:") || !filepath.IsAbs(strings.TrimPrefix(c.DatabaseURL, "sqlite:")) {
 		return fmt.Errorf("registry requires an absolute SQLite application database URL")
@@ -87,9 +89,25 @@ func (c Config) Validate() error {
 	return nil
 }
 
+func ValidatePublicOrigin(origin string) error {
+	u, err := url.Parse(origin)
+	if err != nil || u.Hostname() == "" || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(origin, "#") || u.Fragment != "" || u.User != nil || (u.Path != "" && u.Path != "/") {
+		return fmt.Errorf("registry external URL must be an HTTPS origin without credentials, path, query, or fragment")
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	ip := net.ParseIP(host)
+	if u.Scheme == "http" && (host == "localhost" || ip != nil && ip.IsLoopback()) {
+		return nil
+	}
+	return fmt.Errorf("registry external URL must use HTTPS except for loopback development origins")
+}
+
 type Handler struct {
 	app      *handlers.App
-	tokenDB  *sql.DB
+	tokenDB  *db.DB
 	requests sync.RWMutex
 	closed   bool
 	cancel   context.CancelFunc
@@ -153,7 +171,7 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 			return nil, fmt.Errorf("create registry storage directory: %w", err)
 		}
 	}
-	pool, _, err := sqlite.Driver.Open(db.Config{URL: c.DatabaseURL, MaxConnections: 10})
+	pool, err := db.Open(db.Config{URL: c.DatabaseURL, MaxConnections: 10}, sqlite.Driver)
 	if err != nil {
 		return nil, fmt.Errorf("open registry database: %w", err)
 	}
@@ -169,14 +187,14 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 			_ = pool.Close()
 		}
 	}()
-	if err := pool.PingContext(ctx); err != nil {
+	if err := pool.Pool().PingContext(ctx); err != nil {
 		return nil, fmt.Errorf("connect registry database: %w", err)
 	}
-	var credentialCount int
-	if err := pool.QueryRowContext(ctx, "SELECT count(*) FROM registry_access_tokens").Scan(&credentialCount); err != nil {
+	registryContext := pool.Context(ctx)
+	if _, err := model.Query[models.RegistryAccessToken]().Count(registryContext); err != nil {
 		return nil, fmt.Errorf("registry schema unavailable; run migrations before serving: %w", err)
 	}
-	if err := pool.QueryRowContext(ctx, "SELECT count(*) FROM registry_personal_access_tokens").Scan(&credentialCount); err != nil {
+	if _, err := model.Query[models.RegistryPersonalAccessToken]().Count(registryContext); err != nil {
 		return nil, fmt.Errorf("registry PAT schema unavailable; run migrations before serving: %w", err)
 	}
 	realm := c.ExternalURL + "/api/token"

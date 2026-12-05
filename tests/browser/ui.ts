@@ -87,27 +87,18 @@ try {
     });
     assert.equal(mismatch, 409, 'stale Inertia version requests trigger a full-page reload');
 
-    await waitForContinue('IDLE_READY');
-    await page.reload();
-    await page.waitForURL('**/login');
-    await signIn();
-
     await page.getByRole('button', { name: 'Sign out' }).click();
     await page.waitForURL('**/login');
     await page.goBack();
     await page.waitForURL('**/login');
     assert.equal(await page.getByRole('heading', { name: 'Welcome back, Administrator' }).count(), 0);
     await signIn();
-    await waitForContinue('ABSOLUTE_READY');
-    await page.reload();
-    await page.waitForURL('**/login');
-    await signIn();
     await waitForContinue('DISABLED_READY');
     await page.reload();
     await page.waitForURL('**/login');
     commands.close();
     console.log(
-        'PASS Chromium enrollment/login/errors, shared props, notifications, version mismatch, restart, idle/absolute expiry, disabled accounts, logout and history',
+        'PASS Chromium enrollment/login/errors, shared props, notifications, version mismatch, restart, disabled accounts, logout and history',
     );
 } finally {
     await browser.close();

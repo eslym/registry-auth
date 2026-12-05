@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/model"
 )
 
 type User struct {
@@ -23,4 +24,18 @@ type User struct {
 
 func CurrentUser(ctx context.Context) *User {
 	return auth.User[User](ctx)
+}
+
+type Users struct {
+	auth.ModelUsers[User]
+}
+
+func (Users) Find(ctx context.Context, id string) (*User, error) {
+	user, err := model.Query[User]().WhereEq("disabled", false).Find(ctx, id)
+	return auth.Found(&user, err)
+}
+
+func (Users) FindForLogin(ctx context.Context, email string) (*User, error) {
+	user, err := model.Query[User]().WhereEq("disabled", false).WhereEq("email", email).First(ctx)
+	return auth.Found(&user, err)
 }

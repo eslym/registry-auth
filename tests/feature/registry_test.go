@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -26,10 +25,12 @@ import (
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
-	_ "modernc.org/sqlite"
+	"go.laravel.com/model"
+	"go.laravel.com/schema"
 
 	"app/bootstrap"
 	"app/database/migrations"
+	"app/models"
 )
 
 func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
@@ -195,13 +196,13 @@ localhost:%d {
 	}
 	response.Body.Close()
 	fixtureDB := openRegistryFixture(t, databasePath)
-	fixtureExec(t, fixtureDB, `UPDATE registry_personal_access_tokens SET scope_ceiling = ? WHERE id = ?`, "repository:fixture:push", "fixture-pat")
+	fixtureUpdate(t, fixtureDB, "registry_personal_access_tokens", "id", "fixture-pat", db.Values{"scope_ceiling": "repository:fixture:push"})
 	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("existing bearer retained a scope removed from its PAT: status=%d", response.StatusCode)
 	}
 	response.Body.Close()
-	fixtureExec(t, fixtureDB, `UPDATE registry_personal_access_tokens SET scope_ceiling = ? WHERE id = ?`, "repository:fixture:pull", "fixture-pat")
+	fixtureUpdate(t, fixtureDB, "registry_personal_access_tokens", "id", "fixture-pat", db.Values{"scope_ceiling": "repository:fixture:pull"})
 	response = requestToken(resourceURL, "Bearer malformed token")
 	if response.StatusCode != http.StatusUnauthorized || !strings.Contains(response.Header.Get("WWW-Authenticate"), `error="invalid_token"`) {
 		t.Fatalf("malformed bearer was not rejected: status=%d header=%q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
@@ -429,28 +430,30 @@ localhost:%d {
 	runDockerProtocol(t, databasePath, port)
 
 	verifier := sha256.Sum256([]byte(tokenResponse.Token))
-	fixtureExec(t, fixtureDB, `UPDATE registry_access_tokens SET service = ? WHERE verifier = ?`, "other", verifier[:])
+	fixtureUpdate(t, fixtureDB, "registry_access_tokens", "verifier", verifier[:], db.Values{"service": "other"})
 	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("bearer bound to a different service was accepted: status=%d", response.StatusCode)
 	}
 	response.Body.Close()
 
-	fixtureExec(t, fixtureDB, `UPDATE registry_access_tokens SET service = ? WHERE verifier = ?`, "registry", verifier[:])
+	fixtureUpdate(t, fixtureDB, "registry_access_tokens", "verifier", verifier[:], db.Values{"service": "registry"})
 	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
 	if response.StatusCode == http.StatusUnauthorized {
 		t.Fatal("restored service-bound bearer was not accepted")
 	}
 	response.Body.Close()
 
-	fixtureExec(t, fixtureDB, `UPDATE registry_access_tokens SET expires_at = ? WHERE verifier = ?`, time.Now().Add(-time.Second).Unix(), verifier[:])
+	fixtureUpdate(t, fixtureDB, "registry_access_tokens", "verifier", verifier[:], db.Values{"expires_at": time.Now().Add(-time.Second).Unix()})
 	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expired bearer was accepted: status=%d", response.StatusCode)
 	}
 	response.Body.Close()
 
-	fixtureExec(t, fixtureDB, `DROP TABLE registry_personal_access_tokens`)
+	if err := schema.Drop(fixtureDB.Context(t.Context()), "registry_personal_access_tokens"); err != nil {
+		t.Fatal(err)
+	}
 	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusUnauthorized {
@@ -462,27 +465,33 @@ func seedPATFixture(t *testing.T, path, id, secret, subject, scope string, expir
 	t.Helper()
 	db := openRegistryFixture(t, path)
 	hash := sha256.Sum256([]byte(secret))
-	fixtureExec(t, db, `INSERT INTO registry_personal_access_tokens(id, secret_hash, subject, expires_at, scope_ceiling)
-		VALUES(?,?,?,?,?)`, id, hash[:], subject, expires.Unix(), scope)
+	pat := models.RegistryPersonalAccessToken{ID: id, SecretHash: hash[:], Subject: subject, ExpiresAt: expires.Unix(), ScopeCeiling: scope}
+	if err := model.Create(db.Context(t.Context()), &pat); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func openRegistryFixture(t *testing.T, path string) *sql.DB {
+func openRegistryFixture(t *testing.T, path string) *db.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite", path)
+	conn, err := db.Open(db.Config{URL: "sqlite:" + path}, sqlite.Driver)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
+		if err := conn.Close(); err != nil {
 			t.Error(err)
 		}
 	})
-	return db
+	return conn
 }
 
-func fixtureExec(t *testing.T, db *sql.DB, query string, args ...any) {
+func fixtureUpdate(t *testing.T, conn *db.DB, table, key string, value any, values db.Values) {
 	t.Helper()
-	if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
+	query := db.Table(table)
+	if key != "" {
+		query = query.WhereEq(key, value)
+	}
+	if _, err := query.Update(conn.Context(t.Context()), values); err != nil {
 		t.Fatal(err)
 	}
 }
