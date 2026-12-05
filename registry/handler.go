@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -32,6 +33,8 @@ func init() {
 
 type Handler struct {
 	app          *handlers.App
+	tokenDB      *sql.DB
+	realm        string
 	shutdownOnce sync.Once
 	shutdownErr  error
 }
@@ -82,13 +85,21 @@ http:
 	if dbPath == "" {
 		return nil, fmt.Errorf("DATABASE_URL must identify the SQLite application database")
 	}
+	tokenDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("open registry token database: %w", err)
+	}
+	if err := ensureTokenSchema(tokenDB); err != nil {
+		tokenDB.Close()
+		return nil, fmt.Errorf("initialize registry token tables: %w", err)
+	}
 	realm, err := url.JoinPath(externalURL, "/api/token")
 	if err != nil {
 		return nil, fmt.Errorf("configure registry token realm: %w", err)
 	}
 	config.Auth = configuration.Auth{"opaque": configuration.Parameters{"database": dbPath, "realm": realm}}
 
-	return &Handler{app: handlers.NewApp(context.Background(), config)}, nil
+	return &Handler{app: handlers.NewApp(context.Background(), config), tokenDB: tokenDB, realm: realm}, nil
 }
 
 func MustFromEnvironment() *Handler {
@@ -108,6 +119,10 @@ func MustFromEnvironment() *Handler {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/token" {
+		h.serveToken(w, r)
+		return
+	}
 	if r.URL.Path != "/v2" {
 		h.app.ServeHTTP(w, r)
 		return
@@ -127,6 +142,9 @@ func (h *Handler) Close() error {
 
 	h.shutdownOnce.Do(func() {
 		h.shutdownErr = h.app.Shutdown()
+		if err := h.tokenDB.Close(); h.shutdownErr == nil {
+			h.shutdownErr = err
+		}
 	})
 	return h.shutdownErr
 }

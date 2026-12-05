@@ -31,6 +31,7 @@ func Options() laravel.Options {
 			Channels: routes.Channels,
 			Bare: func(route *routing.Router, _ *config.Config) {
 				registryHandler := registry.MustFromEnvironment()
+				route.Handle("/api/token", registryHandler)
 				route.Handle("/v2", registryHandler)
 				route.Handle("/v2/{registryPath...}", registryHandler)
 			},
