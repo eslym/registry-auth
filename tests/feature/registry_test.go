@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,13 @@ import (
 )
 
 func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
+	caddyRoot := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(caddyRoot, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(caddyRoot, "data"))
+	// Caddy initializes this exported path before test environment overrides.
+	autosavePath := caddy.ConfigAutosavePath
+	caddy.ConfigAutosavePath = filepath.Join(caddy.AppConfigDir(), "autosave.json")
+	t.Cleanup(func() { caddy.ConfigAutosavePath = autosavePath })
 	t.Setenv("APP_ENV", "testing")
 	t.Setenv("APP_KEY", "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=")
 	databasePath := t.TempDir() + "/app.sqlite"
@@ -58,13 +66,19 @@ func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
 	seedPATFixture(t, databasePath, "fixture-pat", "fixture-secret", "fixture-user", "repository:fixture:pull", time.Now().Add(time.Hour))
 	seedPATFixture(t, databasePath, "docker-pat", "docker-secret", "docker-user", "repository:docker-fixture:pull,push", time.Now().Add(time.Hour))
 	caddyfile := fmt.Sprintf(`{
+	admin 127.0.0.1:0
+	persist_config off
+	skip_install_trust
 	auto_https disable_redirects
+	storage file_system {
+		root %q
+	}
 }
 
 localhost:%d {
 	tls internal
 	laravel
-}`, port)
+}`, filepath.Join(caddyRoot, "data", "caddy"), port)
 	adapter := caddyconfig.GetAdapter("caddyfile")
 	if adapter == nil {
 		t.Fatal("Caddyfile adapter is not registered")

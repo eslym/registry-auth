@@ -17,7 +17,7 @@ import (
 var errInvalidPAT = errors.New("invalid personal access token")
 var errInsufficientScope = errors.New("insufficient scope")
 
-func issueToken(ctx context.Context, db *sql.DB, parentID, password string, requested []string) (tokenResponse, error) {
+func issueToken(ctx context.Context, db *sql.DB, parentID, password string, requested []Scope) (tokenResponse, error) {
 	now := date.Now(ctx)
 	sum := sha256.Sum256([]byte(password))
 	var subject, ceiling string
@@ -34,7 +34,11 @@ func issueToken(ctx context.Context, db *sql.DB, parentID, password string, requ
 	if revoked.Valid || now.Unix() >= expires {
 		return tokenResponse{}, errInvalidPAT
 	}
-	granted := intersectScopes(requested, ceiling)
+	available, err := parseScopes(strings.Fields(ceiling))
+	if err != nil {
+		return tokenResponse{}, fmt.Errorf("parse parent scope ceiling: %w", err)
+	}
+	granted := intersectScopes(requested, available)
 	if len(requested) > 0 && len(granted) == 0 {
 		return tokenResponse{}, errInsufficientScope
 	}
@@ -48,15 +52,11 @@ func issueToken(ctx context.Context, db *sql.DB, parentID, password string, requ
 	if parentExpiry := time.Unix(expires, 0); parentExpiry.Before(tokenExpiry) {
 		tokenExpiry = parentExpiry
 	}
-	scope := strings.Join(granted, " ")
+	scope := formatScopes(granted)
 	if _, err := db.ExecContext(ctx, `INSERT INTO registry_access_tokens(verifier, subject, service, parent_id, expires_at, scope_ceiling) VALUES(?,?,?,?,?,?)`,
 		verifier[:], subject, tokenService, parentID, tokenExpiry.Unix(), scope); err != nil {
 		return tokenResponse{}, fmt.Errorf("persist bearer: %w", err)
 	}
-	response := tokenResponse{Token: token, AccessToken: token, ExpiresIn: int(tokenExpiry.Sub(now).Seconds()), IssuedAt: now.UTC().Format(time.RFC3339), Scope: scope}
-	for _, item := range granted {
-		parsed, _ := parseScope(item)
-		response.Access = append(response.Access, parsed)
-	}
+	response := tokenResponse{Token: token, AccessToken: token, ExpiresIn: int(tokenExpiry.Sub(now).Seconds()), IssuedAt: now.UTC().Format(time.RFC3339), Scope: scope, Access: granted}
 	return response, nil
 }

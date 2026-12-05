@@ -75,8 +75,16 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 	if now >= expires || now >= parentExpires || revoked.Valid {
 		return fail("invalid_token")
 	}
+	issuedScopes, err := parseScopes(strings.Fields(ceiling))
+	if err != nil {
+		return fail("invalid_token")
+	}
+	currentScopes, err := parseScopes(strings.Fields(currentCeiling))
+	if err != nil {
+		return fail("invalid_token")
+	}
 	for _, requested := range access {
-		if !hasScope(ceiling, requested) || !hasScope(currentCeiling, requested) {
+		if !hasScope(issuedScopes, requested) || !hasScope(currentScopes, requested) {
 			return fail("insufficient_scope")
 		}
 	}
@@ -91,13 +99,12 @@ func requestedScopes(access []auth.Access) string {
 	return strings.Join(out, " ")
 }
 
-func hasScope(ceiling string, a auth.Access) bool {
-	for _, scope := range strings.Fields(ceiling) {
-		parsed, err := parseScope(scope)
-		if err != nil || parsed.Type != a.Resource.Type || (parsed.Name != a.Resource.Name && parsed.Name != "*") {
+func hasScope(ceiling []Scope, a auth.Access) bool {
+	for _, scope := range ceiling {
+		if scope.Type != a.Resource.Type || (scope.Name != a.Resource.Name && scope.Name != "*") {
 			continue
 		}
-		for _, action := range parsed.Actions {
+		for _, action := range scope.Actions {
 			if action == a.Action || action == "*" {
 				return true
 			}
@@ -140,7 +147,7 @@ func (h *Handler) serveToken(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "personal access token required", http.StatusUnauthorized)
 		return
 	}
-	requested, err := parseRequestedScopes(r.URL.Query()["scope"])
+	requested, err := parseScopes(r.URL.Query()["scope"])
 	if err != nil {
 		http.Error(w, "invalid scope", http.StatusBadRequest)
 		return
@@ -162,29 +169,24 @@ func (h *Handler) serveToken(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(response)
 }
 
-func parseRequestedScopes(values []string) ([]string, error) {
-	var scopes []string
+func parseScopes(values []string) ([]Scope, error) {
+	var scopes []Scope
 	for _, value := range values {
-		if _, err := parseScope(value); err != nil {
+		scope, err := parseScope(value)
+		if err != nil {
 			return nil, err
 		}
-		scopes = append(scopes, value)
+		scopes = append(scopes, scope)
 	}
 	return scopes, nil
 }
 
-func intersectScopes(requested []string, ceiling string) []string {
-	available := strings.Fields(ceiling)
-	var out []string
-	for _, scope := range requested {
-		request, err := parseScope(scope)
-		if err != nil {
-			continue
-		}
+func intersectScopes(requested, available []Scope) []Scope {
+	var out []Scope
+	for _, request := range requested {
 		allowed := map[string]bool{}
-		for _, candidate := range available {
-			ceiling, err := parseScope(candidate)
-			if err == nil && ceiling.Type == request.Type && (ceiling.Name == request.Name || ceiling.Name == "*") {
+		for _, ceiling := range available {
+			if ceiling.Type == request.Type && (ceiling.Name == request.Name || ceiling.Name == "*") {
 				for _, action := range ceiling.Actions {
 					allowed[action] = true
 				}
@@ -197,10 +199,18 @@ func intersectScopes(requested []string, ceiling string) []string {
 			}
 		}
 		if len(actions) > 0 {
-			out = append(out, request.Type+":"+request.Name+":"+strings.Join(actions, ","))
+			out = append(out, Scope{Type: request.Type, Name: request.Name, Actions: actions})
 		}
 	}
 	return out
+}
+
+func formatScopes(scopes []Scope) string {
+	values := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		values = append(values, scope.Type+":"+scope.Name+":"+strings.Join(scope.Actions, ","))
+	}
+	return strings.Join(values, " ")
 }
 
 func parseScope(value string) (Scope, error) {

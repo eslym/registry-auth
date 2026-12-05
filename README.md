@@ -101,6 +101,11 @@ validation remains blocked by the known socket permission denial; no bypass was
 attempted. Docker's daemon uses containerd internally, but that is not a claim of
 independent containerd-client validation.
 
+HTTPS upload and blob `Location` URLs are proven for the configured public
+origin. Deployment behind another reverse proxy, forwarded-header handling,
+and actual redirect-following scenarios (including S3 presigned downloads) have
+not been demonstrated by these tests.
+
 S3 selection and validation are exercised at application startup, but no external
 S3-compatible test environment was available: object transfers, provider
 compatibility and S3 maintenance remain gates. This is an early integration
