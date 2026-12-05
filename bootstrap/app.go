@@ -5,8 +5,9 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
-	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
 	"go.laravel.com/inertia"
+	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
 	"app/commands"
@@ -16,6 +17,7 @@ import (
 	"app/jobs"
 	"app/listeners"
 	"app/models"
+	"app/registry"
 	"app/resources"
 	"app/routes"
 	"app/services"
@@ -27,7 +29,12 @@ func Options() laravel.Options {
 			Web:      routes.Web,
 			API:      routes.API,
 			Channels: routes.Channels,
-			Health:   "/up",
+			Bare: func(route *routing.Router, _ *config.Config) {
+				registryHandler := registry.MustFromEnvironment()
+				route.Handle("/v2", registryHandler)
+				route.Handle("/v2/{registryPath...}", registryHandler)
+			},
+			Health: "/up",
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 			m.Web.Append(auth.Session[models.User]{})
@@ -39,7 +46,7 @@ func Options() laravel.Options {
 		},
 		Views: resources.Views,
 
-		Drivers:    []db.Driver{postgres.Driver},
+		Drivers:    []db.Driver{sqlite.Driver},
 		Migrations: migrations.All,
 		Schema:     schema.Dumps,
 		Seeders:    seeders.All,
