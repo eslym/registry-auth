@@ -32,6 +32,10 @@ type httpsApplication struct {
 }
 
 func newHTTPSApplication(t *testing.T) *httpsApplication {
+	return newHTTPSApplicationWithEnv(t, nil)
+}
+
+func newHTTPSApplicationWithEnv(t *testing.T, extraEnv map[string]string) *httpsApplication {
 	t.Helper()
 	server := httptest.NewUnstartedServer(nil)
 	t.Cleanup(server.Close)
@@ -44,14 +48,18 @@ func newHTTPSApplication(t *testing.T) *httpsApplication {
 		app = built
 		return services.New(env, built)
 	})
-	clock := laraveltest.New(t, options, laraveltest.Env(map[string]string{
+	env := map[string]string{
 		"APP_ENV": "testing", "DATABASE_URL": "sqlite:" + path,
 		"APP_REGISTRY_STORAGE": "filesystem", "APP_REGISTRY_STORAGE_PATH": t.TempDir(),
 		"APP_REGISTRY_HTTP_SECRET": "deterministic-test-secret-at-least-32-bytes",
 		"APP_PUBLIC_ORIGIN":        origin,
 		"SESSION_DRIVER":           "memory", "CACHE_STORE": "memory", "QUEUE_CONNECTION": "sync",
 		"APP_KEY": "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
-	}))
+	}
+	for key, value := range extraEnv {
+		env[key] = value
+	}
+	clock := laraveltest.New(t, options, laraveltest.Env(env))
 	resources, err := services.From(clock.Context()).Start(clock.Context())
 	if err != nil {
 		t.Fatal(err)

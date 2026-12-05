@@ -1,20 +1,39 @@
 <script lang="ts">
+    import { onMount } from 'svelte';
     import { Link, usePage } from '@inertiajs/svelte';
     import type { Snippet } from 'svelte';
 
     let { children }: { children: Snippet } = $props();
     const page = usePage<{ auth: { user: { name: string; email: string } | null }; flash: Record<string, unknown> }>();
+    let dark = $state(false);
+
+    onMount(() => {
+        dark = localStorage.getItem('registry-theme') === 'dark';
+        document.documentElement.classList.toggle('dark', dark);
+    });
+
+    function toggleTheme() {
+        dark = !dark;
+        localStorage.setItem('registry-theme', dark ? 'dark' : 'light');
+        document.documentElement.classList.toggle('dark', dark);
+    }
 </script>
 
-<div class="min-h-screen bg-slate-50 text-slate-900">
-    <header class="border-b border-slate-200 bg-white">
-        <div class="mx-auto flex max-w-6xl items-center justify-between px-6 py-4">
-            <Link href="/dashboard" class="text-lg font-semibold tracking-tight">Registry</Link>
+<div class:dark class="min-h-screen bg-slate-50 text-slate-900 transition-colors">
+    <header class="border-b border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+        <div class="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
+            <Link href="/dashboard" class="flex items-center gap-3 text-lg font-semibold tracking-tight">
+                <img src="/favicon.ico" alt="" class="h-8 w-8" />
+                <span>Registry</span>
+            </Link>
             {#if page.props.auth?.user}
-                <nav aria-label="Main navigation" class="flex items-center gap-6 text-sm">
-                    <Link href="/dashboard" class="hover:text-blue-700">Dashboard</Link>
-                    <span class="text-slate-600">{page.props.auth.user.name}</span>
-                    <Link href="/logout" method="post" as="button" class="rounded-md border border-slate-300 px-3 py-1.5 hover:bg-slate-50">Sign out</Link>
+                <nav aria-label="Main navigation" class="flex items-center gap-3 text-sm">
+                    <Link href="/dashboard" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Home</Link>
+                    <span class="hidden text-slate-600 sm:inline dark:text-slate-300">{page.props.auth.user.name}</span>
+                    <button type="button" onclick={toggleTheme} aria-label={dark ? 'Use light theme' : 'Use dark theme'} class="rounded-md border border-slate-300 px-3 py-1.5 hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-800">
+                        {dark ? '☀' : '☾'}<span class="sr-only">Toggle theme</span>
+                    </button>
+                    <Link href="/logout" method="post" as="button" class="rounded-md border border-slate-300 px-3 py-1.5 hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-800">Sign out</Link>
                 </nav>
             {/if}
         </div>
@@ -24,7 +43,7 @@
             {page.flash.notification}
         </div>
     {/if}
-    <main class="mx-auto max-w-6xl px-6 py-10">
+    <main class="mx-auto max-w-5xl px-6 py-10">
         {@render children()}
     </main>
 </div>

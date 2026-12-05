@@ -14,7 +14,13 @@
             error = password.length < 12 ? 'Use at least 12 characters.' : 'The passwords do not match.';
             return;
         }
-        const invitation = decodeURIComponent(location.hash.slice(1));
+        let invitation: string;
+        try {
+            invitation = decodeURIComponent(location.hash.slice(1));
+        } catch {
+            error = 'This enrollment invitation link is malformed.';
+            return;
+        }
         if (!invitation || invitation.length !== 43) {
             error = 'This enrollment invitation link is incomplete.';
             return;
