@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"time"
 
 	caddylaravel "github.com/devhammed/caddy-laravel"
 	laravel "go.laravel.com"
@@ -22,6 +23,7 @@ import (
 	"app/jobs"
 	"app/listeners"
 	"app/models"
+	appmiddleware "app/middleware"
 	"app/resources"
 	"app/routes"
 	"app/services"
@@ -29,6 +31,13 @@ import (
 
 func Options() laravel.Options {
 	return laravel.Options{
+		Configure: func(cfg *config.Config, env *config.Env) {
+			cfg.Session.Driver = "database"
+			cfg.Session.Encrypt = true
+			cfg.Session.HTTPOnly = true
+			cfg.Session.Secure = config.SecureAlways
+			cfg.Session.Lifetime = env.Value("APP_WEB_SESSION_ABSOLUTE", 7*24*time.Hour, time.ParseDuration)
+		},
 		Routes: laravel.Routes{
 			Web:      routes.Web,
 			API:      routes.API,
@@ -48,11 +57,12 @@ func Options() laravel.Options {
 			Health: "/up",
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
-			m.Web.Append(auth.Session[models.User]{})
+			m.Web.Append(appmiddleware.WebSession{}, auth.Session[models.User]{})
 
 			m.Web.Append(inertia.Middleware{
 				Share:     share,
 				ErrorPage: "Error",
+				EncryptHistory: true,
 			})
 		},
 		Views: resources.Views,
@@ -82,5 +92,6 @@ func share(r *web.Request) (inertia.Props, error) {
 	return inertia.Props{
 		"name":   config.From(r).App.Name,
 		"status": r.Session().Get("status"),
+		"auth.user": models.CurrentUser(r),
 	}, nil
 }

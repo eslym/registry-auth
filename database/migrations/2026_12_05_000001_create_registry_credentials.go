@@ -2,21 +2,27 @@ package migrations
 
 import (
 	"context"
-	"go.laravel.com/db"
+	"go.laravel.com/schema"
 )
 
 func createRegistryPersonalAccessTokens(ctx context.Context) error {
-	_, err := db.Exec(ctx, `CREATE TABLE registry_personal_access_tokens (
-		id TEXT PRIMARY KEY, secret_hash BLOB NOT NULL, subject TEXT NOT NULL,
-		expires_at INTEGER NOT NULL, scope_ceiling TEXT NOT NULL, revoked_at INTEGER
-	)`)
-	return err
+	return schema.Create(ctx, "registry_personal_access_tokens", func(table *schema.Blueprint) {
+		table.Text("id").Primary()
+		table.Binary("secret_hash")
+		table.Text("subject")
+		table.Integer("expires_at")
+		table.Text("scope_ceiling")
+		table.Integer("revoked_at").Nullable()
+	})
 }
 
 func createRegistryAccessTokens(ctx context.Context) error {
-	_, err := db.Exec(ctx, `CREATE TABLE registry_access_tokens (
-		verifier BLOB PRIMARY KEY, subject TEXT NOT NULL, service TEXT NOT NULL,
-		parent_id TEXT NOT NULL, expires_at INTEGER NOT NULL, scope_ceiling TEXT NOT NULL
-	)`)
-	return err
+	return schema.Create(ctx, "registry_access_tokens", func(table *schema.Blueprint) {
+		table.Binary("verifier").Primary()
+		table.Text("subject")
+		table.Text("service")
+		table.Text("parent_id")
+		table.Integer("expires_at")
+		table.Text("scope_ceiling")
+	})
 }

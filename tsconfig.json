@@ -14,5 +14,5 @@
             "@/*": ["./resources/js/*"]
         }
     },
-    "include": ["resources/js/**/*.ts", "resources/js/**/*.svelte", "vite.config.ts"]
+    "include": ["resources/js/**/*.ts", "resources/js/**/*.svelte", "tests/browser/**/*.ts", "vite.config.ts"]
 }
