@@ -16,4 +16,32 @@ Rules use CEL with these variables:
 
 Credential secrets, mutable image metadata, database access, network access, and filesystem access are not in the policy environment. Expressions must compile to boolean, may contain at most 4,096 bytes, and are evaluated with a 10-unit CEL cost limit. Invalid expressions cannot be saved; runtime errors and budget exhaustion deny.
 
+## Repository glob predicate
+
+Use `glob(pattern, candidate)` in CEL to test a repository name. It returns a boolean for a **whole-name**, case-sensitive match; it never reads the filesystem or invokes a shell. For example:
+
+```cel
+resource_type == "repository" && glob("team/**/{app,{api,worker}}", resource_name)
+```
+
+Names are non-empty, relative, slash-separated paths. Empty, absolute, trailing-slash, repeated-slash, `.` and `..` path components do not match. Names must be valid UTF-8 and contain at most 255 Unicode scalar values. Patterns are at most 512 UTF-8 bytes; empty, absolute, repeated-slash, and trailing-slash patterns are invalid.
+
+| Syntax | Meaning |
+| --- | --- |
+| `*` | Zero or more Unicode scalar values in one component; never `/` |
+| `?` | Exactly one Unicode scalar value other than `/` |
+| `[abc]`, `[a-z]` | One listed scalar or an inclusive ascending range |
+| `[!abc]` | One scalar not listed; `!` is the only class-negation marker |
+| `\x` | The next Unicode scalar is literal, including glob metacharacters |
+| `**` | Recursive wildcard only as an entire path component; matches zero or more components |
+| `{a,b}` | Either alternative; braces may nest |
+
+Character classes compare Unicode scalar values (not bytes or grapheme clusters), case-sensitively. Ranges are inclusive by scalar value; reversed ranges and ranges containing `/` are invalid. A hyphen is literal at the start or end of a class, or when escaped. Classes cannot be empty or contain `/`. A trailing backslash, unmatched bracket/brace, or single-choice brace is invalid. `/` is always a path separator and cannot be escaped.
+
+A component beginning with `.` matches only when the corresponding pattern component begins with an explicit literal dot (escaped `\.` also counts). `*`, `?`, classes, and `**` do not implicitly match leading-dot components. Globstar does not traverse such a component. No path normalization is performed.
+
+Brace alternatives are limited to four nested levels and 32 fully expanded patterns; each brace needs at least two non-empty comma-separated choices. Numeric/alphabetic sequences such as `{1..3}` and extglob forms such as `@(a|b)` are unsupported. Dollar signs and backticks are ordinary literal characters: there is no variable substitution, command substitution, shell execution, or filesystem expansion. A pattern written dynamically in CEL is checked when evaluated; invalid dynamic patterns fail closed.
+
+Glob matching is bounded to 50,000 matcher operations per call. The existing 10-unit CEL budget is shared across the entire ordered policy evaluation. A glob call costs at least one unit, otherwise `ceil((pattern scalar count + 1) × (candidate scalar count + 1) × expanded alternative count / 1,000)` units; ordinary CEL operations also consume that shared budget. Over-budget expressions, malformed patterns, and invalid candidate names cannot grant access. Save-time validation checks literal glob patterns, while the preview runs the same evaluator used by registry authorization, including dynamic patterns and runtime budget exhaustion.
+
 Actions are explicit registry operations: `pull`, `push`, and `delete`. A policy grant remains bounded by the personal access token's own scope and the requested and issued registry access token scopes. Administrator status grants no content access.

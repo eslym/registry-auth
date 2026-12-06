@@ -141,7 +141,8 @@ try {
     await page.getByRole('button', { name: 'Add rule' }).click();
     await page.getByRole('button', { name: 'Add rule' }).click();
     const ruleCards = page.locator('article');
-    await ruleCards.nth(0).locator('textarea').nth(0).fill('resource_name == "private/repo"');
+    const globRule = 'glob("private/**/{repo,{image,source}}", resource_name)';
+    await ruleCards.nth(0).locator('textarea').nth(0).fill(globRule);
     await ruleCards.nth(1).locator('textarea').nth(0).fill('resource_type == "repository"');
     await ruleCards.nth(1).locator('textarea').nth(1).fill('pull');
     const previewResponse = page.waitForResponse((response) =>
@@ -156,6 +157,24 @@ try {
     await page.getByRole('button', { name: 'Run preview' }).click();
     await page.getByRole('status').filter({ hasText: 'First match: rule 1' }).waitFor();
     assert.match(await page.getByRole('status').innerText(), /none \(deny\)/);
+    await ruleCards.nth(0).locator('textarea').nth(0).fill('glob("private/{broken", resource_name)');
+    const invalidGlobPreview = page.waitForResponse((response) =>
+        new URL(response.url()).pathname.endsWith('/authorization-rules/preview'),
+    );
+    await page.getByRole('button', { name: 'Run preview' }).click();
+    assert.equal((await invalidGlobPreview).status(), 422, 'malformed literal glob is rejected by preview');
+    await page.getByRole('alert').filter({ hasText: 'Check the rule expressions' }).waitFor();
+
+    await ruleCards.nth(0).locator('textarea').nth(0).fill('glob(resource_name, "private/repo")');
+    await page.getByLabel('Resource name').fill('private/{broken');
+    const invalidDynamicGlob = page.waitForResponse((response) =>
+        new URL(response.url()).pathname.endsWith('/authorization-rules/preview'),
+    );
+    await page.getByRole('button', { name: 'Run preview' }).click();
+    assert.equal((await invalidDynamicGlob).status(), 422, 'malformed dynamic glob fails closed during preview');
+
+    await ruleCards.nth(0).locator('textarea').nth(0).fill(globRule);
+    await page.getByLabel('Resource name').fill('private/repo');
     const rulesSaved = page.waitForResponse(
         (response) =>
             response.request().method() === 'PUT' && new URL(response.url()).pathname.endsWith('/authorization-rules'),
@@ -164,7 +183,7 @@ try {
     assert.ok((await rulesSaved).status() < 400, 'ordered authorization rules save');
     await page.reload();
     assert.equal(await page.locator('article').count(), 2, 'ordered rules persist after reload');
-    assert.equal(await page.locator('article textarea').nth(0).inputValue(), 'resource_name == "private/repo"');
+    assert.equal(await page.locator('article textarea').nth(0).inputValue(), globRule);
     await page.goto(`${origin}/users`);
     const ordinaryPage = await browser.newPage({ ignoreHTTPSErrors: true });
     await ordinaryPage.goto(ordinaryInvitation);

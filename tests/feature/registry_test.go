@@ -183,6 +183,28 @@ localhost:%d {
 		return resp
 	}
 	resourceURL := fmt.Sprintf("https://localhost:%d/v2/fixture/manifests/latest", port)
+	fixtureUser, err := model.Query[models.User]().WhereEq("email", "fixture-user").First(fixtureDB.Context(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixturePolicy := db.Table("user_authorization_rules").WhereEq("user_id", fixtureUser.ID).WhereEq("position", 0)
+	if _, err := fixturePolicy.Update(fixtureDB.Context(t.Context()), db.Values{
+		"expression": `resource_type == "repository" && glob("fi*ure", resource_name)`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	globTokenRequest, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:%d/api/token?service=registry&scope=repository:fixture:pull", port), nil)
+	globTokenRequest.SetBasicAuth("fixture-pat", "fixture-secret")
+	response, err = client.Do(globTokenRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		t.Fatalf("repository glob did not authorize token issuance: status=%d body=%q", response.StatusCode, body)
+	}
+	response.Body.Close()
 	adminUser, err := model.Query[models.User]().WhereEq("email", "admin-user").First(fixtureDB.Context(t.Context()))
 	if err != nil {
 		t.Fatal(err)
@@ -218,10 +240,6 @@ localhost:%d {
 		t.Fatal("granted pull scope was not accepted")
 	}
 	response.Body.Close()
-	fixtureUser, err := model.Query[models.User]().WhereEq("email", "fixture-user").First(fixtureDB.Context(t.Context()))
-	if err != nil {
-		t.Fatal(err)
-	}
 	policyUpdate := db.Table("user_authorization_rules").WhereEq("user_id", fixtureUser.ID).WhereEq("position", 0)
 	if _, err := policyUpdate.Update(fixtureDB.Context(t.Context()), db.Values{"actions": "[]"}); err != nil {
 		t.Fatal(err)

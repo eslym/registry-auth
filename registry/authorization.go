@@ -9,6 +9,7 @@ import (
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/types"
 	"go.laravel.com/model"
+	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 
 	"app/models"
 )
@@ -58,17 +59,25 @@ func Evaluate(rules []AuthorizationRule, context AuthorizationContext) (Authoriz
 		return AuthorizationResult{}, fmt.Errorf("authorization rule count exceeds limit")
 	}
 	vars := authorizationVariables(context)
+	remainingCost := uint64(MaxEvaluationCost)
 	for i, rule := range rules {
 		if err := validateActions(rule.Actions); err != nil {
 			return AuthorizationResult{}, fmt.Errorf("authorization rule at position %d: %w", i+1, err)
 		}
-		program, err := compileAuthorizationExpression(rule.Expression)
+		program, err := compileAuthorizationExpression(rule.Expression, remainingCost)
 		if err != nil {
 			return AuthorizationResult{}, fmt.Errorf("authorization expression at position %d: %w", i+1, err)
 		}
-		value, _, err := program.Eval(vars)
+		value, details, err := program.Eval(vars)
 		if err != nil {
 			return AuthorizationResult{}, fmt.Errorf("evaluate authorization expression at position %d: %w", i+1, err)
+		}
+		if cost := details.ActualCost(); cost != nil {
+			if *cost >= remainingCost {
+				remainingCost = 0
+			} else {
+				remainingCost -= *cost
+			}
 		}
 		matched, ok := value.(types.Bool)
 		if !ok {
@@ -109,11 +118,11 @@ func validateActions(actions []string) error {
 }
 
 func ValidateExpression(expression string) error {
-	_, err := compileAuthorizationExpression(expression)
+	_, err := compileAuthorizationExpression(expression, MaxEvaluationCost)
 	return err
 }
 
-func compileAuthorizationExpression(expression string) (cel.Program, error) {
+func compileAuthorizationExpression(expression string, costLimit uint64) (cel.Program, error) {
 	if len(expression) == 0 || len(expression) > MaxExpressionBytes {
 		return nil, fmt.Errorf("authorization expression exceeds size limits")
 	}
@@ -128,11 +137,69 @@ func compileAuthorizationExpression(expression string) (cel.Program, error) {
 	if !ast.OutputType().IsExactType(cel.BoolType) {
 		return nil, fmt.Errorf("authorization expression must return bool")
 	}
-	program, err := env.Program(ast, cel.CostLimit(MaxEvaluationCost))
+	if err := validateLiteralGlobPatterns(ast.Expr()); err != nil {
+		return nil, fmt.Errorf("authorization expression has an invalid glob: %w", err)
+	}
+	program, err := env.Program(ast, cel.CostTracking(repositoryGlobCost{}), cel.CostLimit(costLimit))
 	if err != nil {
 		return nil, fmt.Errorf("prepare authorization expression: %w", err)
 	}
 	return program, nil
+}
+
+func validateLiteralGlobPatterns(expression *exprpb.Expr) error {
+	if expression == nil {
+		return nil
+	}
+	switch kind := expression.GetExprKind().(type) {
+	case *exprpb.Expr_CallExpr:
+		call := kind.CallExpr
+		if call.GetFunction() == "glob" && len(call.GetArgs()) == 2 {
+			if constant := call.GetArgs()[0].GetConstExpr(); constant != nil {
+				if literal, ok := constant.GetConstantKind().(*exprpb.Constant_StringValue); ok {
+					if err := ValidateRepositoryGlobPattern(literal.StringValue); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if err := validateLiteralGlobPatterns(call.GetTarget()); err != nil {
+			return err
+		}
+		for _, argument := range call.GetArgs() {
+			if err := validateLiteralGlobPatterns(argument); err != nil {
+				return err
+			}
+		}
+	case *exprpb.Expr_SelectExpr:
+		return validateLiteralGlobPatterns(kind.SelectExpr.GetOperand())
+	case *exprpb.Expr_ListExpr:
+		for _, element := range kind.ListExpr.GetElements() {
+			if err := validateLiteralGlobPatterns(element); err != nil {
+				return err
+			}
+		}
+	case *exprpb.Expr_StructExpr:
+		for _, entry := range kind.StructExpr.GetEntries() {
+			if err := validateLiteralGlobPatterns(entry.GetMapKey()); err != nil {
+				return err
+			}
+			if err := validateLiteralGlobPatterns(entry.GetValue()); err != nil {
+				return err
+			}
+		}
+	case *exprpb.Expr_ComprehensionExpr:
+		comprehension := kind.ComprehensionExpr
+		for _, child := range []*exprpb.Expr{
+			comprehension.GetIterRange(), comprehension.GetAccuInit(),
+			comprehension.GetLoopCondition(), comprehension.GetLoopStep(), comprehension.GetResult(),
+		} {
+			if err := validateLiteralGlobPatterns(child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func authorizationEnvironment() (*cel.Env, error) {
@@ -144,6 +211,12 @@ func authorizationEnvironment() (*cel.Env, error) {
 		cel.Variable("resource_type", cel.StringType),
 		cel.Variable("resource_name", cel.StringType),
 		cel.Variable("credential_kind", cel.StringType),
+		cel.Function("glob", cel.Overload(
+			globFunctionOverload,
+			[]*cel.Type{cel.StringType, cel.StringType},
+			cel.BoolType,
+			cel.BinaryBinding(repositoryGlobCEL),
+		)),
 		cel.ParserExpressionSizeLimit(MaxExpressionBytes),
 		cel.ParserRecursionLimit(MaxExpressionDepth),
 	)

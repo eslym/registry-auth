@@ -86,3 +86,52 @@ func TestAuthorizationRulePreviewDeniesRuntimeEvaluationErrors(t *testing.T) {
 		"credential_kind": "pat",
 	}).AssertUnprocessable().AssertInvalid("rules")
 }
+
+func TestRepositoryGlobPolicyValidationAndPreviewShareTheLiveEvaluator(t *testing.T) {
+	client := tests.New(t)
+	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	user := client.Create(factories.User)
+	path := fmt.Sprintf("/users/%d/authorization-rules", user.ID)
+	adminClient := client.ActingAs(&admin)
+
+	adminClient.PutJSON(path, map[string]any{
+		"rules": []map[string]any{{
+			"expression": `glob("team/**/{app,{api,worker}}", resource_name)`,
+			"actions":    []string{"pull"},
+		}},
+	}).AssertRedirect(path)
+
+	preview := map[string]any{
+		"rules":           []map[string]any{{"expression": `glob("team/**/{app,{api,worker}}", resource_name)`, "actions": []string{"pull"}}},
+		"resource_type":   "repository",
+		"resource_name":   "team/api/worker",
+		"credential_kind": "pat",
+	}
+	adminClient.PostJSON(path+"/preview", preview).
+		AssertOK().
+		AssertJSONPath("matched", true).
+		AssertJSONPath("actions", []string{"pull"})
+
+	result, err := registry.Evaluate([]registry.AuthorizationRule{{
+		Expression: `glob("team/**/{app,{api,worker}}", resource_name)`,
+		Actions:    []string{"pull"},
+	}}, registry.AuthorizationContext{Resource: registry.Resource{Type: "repository", Name: "team/api/worker"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Matched || len(result.Actions) != 1 || result.Actions[0] != "pull" {
+		t.Fatalf("live evaluator diverged from successful preview: %+v", result)
+	}
+
+	adminClient.PutJSON(path, map[string]any{
+		"rules": []map[string]any{{"expression": `glob("team/{broken", resource_name)`, "actions": []string{"pull"}}},
+	}).AssertUnprocessable().AssertInvalid("rules")
+	client.AssertDatabaseCount("user_authorization_rules", 1)
+
+	adminClient.PostJSON(path+"/preview", map[string]any{
+		"rules":           []map[string]any{{"expression": `glob(resource_name, "team/app")`, "actions": []string{"pull"}}},
+		"resource_type":   "repository",
+		"resource_name":   "team/{broken",
+		"credential_kind": "pat",
+	}).AssertUnprocessable().AssertInvalid("rules")
+}

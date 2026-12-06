@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -83,4 +84,127 @@ func TestAuthorizationRulesRequireAnExplicitActionList(t *testing.T) {
 	if err := ValidateRules([]AuthorizationRule{{Expression: "true", Actions: []string{}}}); err != nil {
 		t.Fatalf("explicit empty action list should be a valid deny grant: %v", err)
 	}
+}
+
+func TestRepositoryGlobCELPredicateUsesDocumentedWholeNameSemantics(t *testing.T) {
+	vectors := []struct {
+		name, pattern, candidate string
+		match                    bool
+	}{
+		{"star stays within component", "team/*", "team/a/b", false},
+		{"question matches one rune", "team/?", "team/é", true},
+		{"embedded stars", "team/a*b", "team/axxxb", true},
+		{"globstar zero components", "team/**/image", "team/image", true},
+		{"globstar deep components", "team/**/image", "team/a/b/image", true},
+		{"globstar component only", "team/**/image", "team/aimage", false},
+		{"globstar does not cross dot components implicitly", "team/**/image", "team/.hidden/image", false},
+		{"class range", "team/[a-c]pp", "team/bpp", true},
+		{"unicode class range", "team/[雪-雲]", "team/雲", true},
+		{"class negation", "team/[!a-c]pp", "team/zpp", true},
+		{"class excludes slash", "team/[!a-c]*", "team/z/a", false},
+		{"escaped class hyphen", `team/[a\-z]`, "team/-", true},
+		{"escaped wildcard", `team/\*`, "team/*", true},
+		{"escaped brace", `team/\{a,b\}`, "team/{a,b}", true},
+		{"nested brace alternative", "team/{app,{api,worker}}", "team/worker", true},
+		{"whole pattern required", "team/app", "team/app-extra", false},
+		{"leading dot explicit", "team/*", "team/.secret", false},
+		{"explicit leading dot", "team/.*", "team/.secret", true},
+		{"case-sensitive", "Team/*", "team/app", false},
+		{"unicode literal", "tëam/雪", "tëam/雪", true},
+		{"empty candidate", "team/*", "", false},
+		{"absolute candidate rejected", "*", "/app", false},
+		{"repeated slash is not normalized", "team/*", "team//app", false},
+	}
+	for _, vector := range vectors {
+		t.Run(vector.name, func(t *testing.T) {
+			rules := []AuthorizationRule{{
+				Expression: `glob(` + celString(vector.pattern) + `, ` + celString(vector.candidate) + `)`,
+				Actions:    []string{"pull"},
+			}}
+			got, err := Evaluate(rules, AuthorizationContext{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Matched != vector.match {
+				t.Fatalf("glob(%q, %q) matched=%v, want %v", vector.pattern, vector.candidate, got.Matched, vector.match)
+			}
+		})
+	}
+}
+
+func TestRepositoryGlobRejectsMalformedAndUnsupportedPatterns(t *testing.T) {
+	for _, pattern := range []string{
+		"team/[abc",
+		"team/[a/]",
+		"team/[.-0]",
+		"team/abc\\",
+		"team/{a,b",
+		"team/{a}",
+		"team/{1..3}",
+		"team/@(app|api)",
+		"/team/*",
+		"team/*/",
+		"team//app",
+		"team/{a,{b,{c,{d,{e,{f,{g,{h}}}}}}}}",
+		strings.Repeat("x", MaxGlobPatternBytes+1),
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			if err := ValidateExpression(`glob(` + celString(pattern) + `, resource_name)`); err == nil {
+				t.Fatalf("expected literal pattern %q to fail policy validation", pattern)
+			}
+			rule := AuthorizationRule{Expression: `glob(` + celString(pattern) + `, "team/app")`, Actions: []string{"pull"}}
+			if _, err := Evaluate([]AuthorizationRule{rule}, AuthorizationContext{}); err == nil {
+				t.Fatalf("expected invalid glob pattern %q to fail closed", pattern)
+			}
+		})
+	}
+}
+
+func TestRepositoryGlobEvaluationWorkIsBoundedAcrossCalls(t *testing.T) {
+	expression := strings.Repeat(`glob("z*", resource_name) || `, 12) + `false`
+	_, err := Evaluate([]AuthorizationRule{{
+		Expression: expression,
+		Actions:    []string{"pull"},
+	}}, AuthorizationContext{Resource: Resource{Name: strings.Repeat("a", MaxGlobCandidateRunes)}})
+	if err == nil {
+		t.Fatal("expected CEL aggregate evaluation budget to include repeated glob calls")
+	}
+}
+
+func TestRepositoryGlobEvaluationBudgetIsSharedAcrossOrderedRules(t *testing.T) {
+	rules := make([]AuthorizationRule, 12)
+	for i := range rules {
+		rules[i] = AuthorizationRule{
+			Expression: `glob("z*", resource_name)`,
+			Actions:    []string{"pull"},
+		}
+	}
+	_, err := Evaluate(rules, AuthorizationContext{
+		Resource: Resource{Name: strings.Repeat("a", MaxGlobCandidateRunes)},
+	})
+	if err == nil {
+		t.Fatal("expected glob cost to accumulate across ordered rules")
+	}
+}
+
+func TestRepositoryGlobMatchingWorkIsBoundedWithinOneCall(t *testing.T) {
+	pattern := strings.Repeat("*", 220) + "z"
+	if _, err := MatchRepositoryGlob(pattern, strings.Repeat("a", MaxGlobCandidateRunes)); err == nil {
+		t.Fatal("expected one expensive glob call to exhaust the matcher budget")
+	}
+	rule := AuthorizationRule{
+		Expression: `glob(` + celString(pattern) + `, resource_name)`,
+		Actions:    []string{"pull"},
+	}
+	_, err := Evaluate([]AuthorizationRule{rule}, AuthorizationContext{
+		Resource: Resource{Name: strings.Repeat("a", MaxGlobCandidateRunes)},
+	})
+	if err == nil {
+		t.Fatal("expected expensive CEL glob call to fail closed")
+	}
+}
+
+func celString(value string) string {
+	encoded, _ := json.Marshal(value)
+	return string(encoded)
 }
