@@ -28,6 +28,7 @@ This is a full-stack Laravel for Go application with an Inertia + Svelte + TypeS
 
 ## Conventions
 
+- Read [CODING-STANDARDS.md](CODING-STANDARDS.md) before implementing, refactoring, or reviewing application code; it defines validation, control flow, persistence, and handler boundaries.
 - Check the installed framework docs first. Never guess Laravel for Go APIs from Laravel PHP or other Go frameworks—use the `writing-laravel-go-apps` skill to locate and read the exact Markdown docs for the installed `go.laravel.com` version.
 - Check sibling files before adding new code and match the application's existing patterns. Be disciplined about creating new folders—organize cleanly by domain, keep a model's authorization policy alongside the model (or in `policies/` if the project uses one), and group small sets of events or listeners together rather than splitting every type into its own file.
 - Keep handlers lean and resource-oriented, using standard CRUD actions (`Index`, `Show`, `Create`, `Store`, `Edit`, `Update`, `Destroy`). When an operation doesn't fit those verbs, create a focused sub-resource handler package rather than adding custom verb functions to an existing resource.
