@@ -148,14 +148,54 @@ func validRepositoryName(name string) bool {
 }
 
 func expandGlobBraces(pattern string) ([]string, error) {
+	if err := validateGlobBraceDepth(pattern); err != nil {
+		return nil, err
+	}
 	var alternatives []string
-	if err := expandGlobSequence(pattern, 0, &alternatives); err != nil {
+	if err := expandGlobSequence(pattern, &alternatives); err != nil {
 		return nil, err
 	}
 	return alternatives, nil
 }
 
-func expandGlobSequence(pattern string, depth int, output *[]string) error {
+func validateGlobBraceDepth(pattern string) error {
+	depth := 0
+	for i := 0; i < len(pattern); {
+		switch pattern[i] {
+		case '\\':
+			if i+1 == len(pattern) {
+				return fmt.Errorf("trailing escape")
+			}
+			i += 2
+		case '[':
+			end, err := globClassEnd(pattern, i)
+			if err != nil {
+				return err
+			}
+			i = end + 1
+		case '{':
+			depth++
+			if depth > MaxGlobBraceDepth {
+				return fmt.Errorf("brace nesting exceeds limit")
+			}
+			i++
+		case '}':
+			depth--
+			if depth < 0 {
+				return fmt.Errorf("unmatched closing brace")
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	if depth != 0 {
+		return fmt.Errorf("unclosed brace alternative")
+	}
+	return nil
+}
+
+func expandGlobSequence(pattern string, output *[]string) error {
 	var prefix strings.Builder
 	for i := 0; i < len(pattern); {
 		switch pattern[i] {
@@ -174,9 +214,6 @@ func expandGlobSequence(pattern string, depth int, output *[]string) error {
 			prefix.WriteString(pattern[i : end+1])
 			i = end + 1
 		case '{':
-			if depth >= MaxGlobBraceDepth {
-				return fmt.Errorf("brace nesting exceeds limit")
-			}
 			end, choices, err := globBrace(pattern, i)
 			if err != nil {
 				return err
@@ -186,7 +223,7 @@ func expandGlobSequence(pattern string, depth int, output *[]string) error {
 				joined.WriteString(prefix.String())
 				joined.WriteString(choice)
 				joined.WriteString(pattern[end+1:])
-				if err := expandGlobSequence(joined.String(), depth+1, output); err != nil {
+				if err := expandGlobSequence(joined.String(), output); err != nil {
 					return err
 				}
 			}
