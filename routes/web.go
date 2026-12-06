@@ -11,6 +11,7 @@ import (
 
 	authhandlers "app/handlers/auth"
 	"app/handlers/dashboard"
+	"app/handlers/groups"
 	"app/handlers/users"
 	"app/handlers/welcome"
 	appmiddleware "app/middleware"
@@ -37,6 +38,13 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Get("/users/{user}/authorization-rules", users.EditAuthorizationRules)
 		route.Put("/users/{user}/authorization-rules", users.UpdateAuthorizationRules)
 		route.Post("/users/{user}/authorization-rules/preview", users.PreviewAuthorizationRules)
+		route.Get("/groups", groups.Index)
+		route.Post("/groups", groups.Store)
+		route.Put("/groups/{group}", groups.Update)
+		route.Delete("/groups/{group}", groups.Destroy)
+		route.Put("/groups/{group}/authorization-rules", groups.UpdateAuthorizationRules)
+		route.Post("/groups/{group}/authorization-rules/preview", groups.PreviewAuthorizationRules)
+		route.Put("/users/{user}/groups", groups.UpdateUserMemberships)
 	})
 
 	route.Fallback(func(*web.Request) *web.Response {

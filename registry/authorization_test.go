@@ -2,6 +2,7 @@ package registry
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -23,6 +24,51 @@ func TestAuthorizationUsesFirstMatchingRuleAndAllowsExplicitEmptyGrant(t *testin
 	}
 	if got.Matched != true || len(got.Actions) != 0 {
 		t.Fatalf("got %+v, want first matching explicit empty grant", got)
+	}
+}
+
+func TestAccountAuthorizationUsesUserThenOrderedGroupRulesWithoutUnion(t *testing.T) {
+	context := AuthorizationContext{Principal: Principal{Groups: []string{}}, Resource: Resource{Type: "repository", Name: "team/app"}}
+	groups := []GroupPolicy{
+		{Name: "first", Rules: []AuthorizationRule{{Expression: "true", Actions: []string{}}}},
+		{Name: "second", Rules: []AuthorizationRule{{Expression: "true", Actions: []string{"pull"}}}},
+	}
+
+	got, err := EvaluateAccount([]AuthorizationRule{{Expression: `resource_name == "elsewhere"`, Actions: []string{"push"}}}, groups, context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Matched || len(got.Actions) != 0 {
+		t.Fatalf("first matching group did not explicitly deny: %+v", got)
+	}
+
+	got, err = EvaluateAccount([]AuthorizationRule{{Expression: "true", Actions: []string{"push"}}}, groups, context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Actions) != 1 || got.Actions[0] != "push" {
+		t.Fatalf("user rule did not precede groups: %+v", got)
+	}
+
+	got, err = EvaluateAccount(nil, groups[1:], context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Actions) != 1 || got.Actions[0] != "pull" {
+		t.Fatalf("later group was not evaluated after nonmatch: %+v", got)
+	}
+}
+
+func TestAccountAuthorizationSharesBudgetAcrossGroupRules(t *testing.T) {
+	groups := make([]GroupPolicy, 2)
+	for i := range groups {
+		groups[i] = GroupPolicy{Name: fmt.Sprint(i), Rules: make([]AuthorizationRule, 6)}
+		for j := range groups[i].Rules {
+			groups[i].Rules[j] = AuthorizationRule{Expression: `principal_groups.exists(group, group == "missing")`, Actions: []string{"pull"}}
+		}
+	}
+	if _, err := EvaluateAccount(nil, groups, AuthorizationContext{Principal: Principal{Groups: make([]string, 10)}}); err == nil {
+		t.Fatal("group policy evaluation reset the budget between groups")
 	}
 }
 

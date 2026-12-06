@@ -22,7 +22,7 @@ type PreviewAuthorizationRulesInput struct {
 
 func (f *PreviewAuthorizationRulesInput) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.AuthorizationRules, ValidAuthorizationRules{}),
+		rule.Field(&f.AuthorizationRules, registry.ValidAuthorizationRules{}),
 		rule.Field(&f.ResourceType, rule.Required, rule.Max(64)),
 		rule.Field(&f.ResourceName, rule.Required, rule.Max(255)),
 		rule.Field(&f.CredentialKind, rule.Required, rule.In("pat")),
@@ -41,8 +41,12 @@ func PreviewAuthorizationRules(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	result, err := registry.Evaluate(input.AuthorizationRules, registry.AuthorizationContext{
-		Principal:  registry.Principal{ID: fmt.Sprint(user.ID), Name: user.Name, Email: user.Email, Groups: []string{}},
+	_, groups, groupNames, err := registry.AccountAuthorizationPolicy(r, user.ID)
+	if err != nil {
+		return web.Fail(err)
+	}
+	result, err := registry.EvaluateAccount(input.AuthorizationRules, groups, registry.AuthorizationContext{
+		Principal:  registry.Principal{ID: fmt.Sprint(user.ID), Name: user.Name, Email: user.Email, Groups: groupNames},
 		Resource:   registry.Resource{Type: input.ResourceType, Name: input.ResourceName},
 		Credential: registry.Credential{Kind: input.CredentialKind},
 	})

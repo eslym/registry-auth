@@ -10,6 +10,7 @@ import (
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"go.laravel.com/model"
+	"go.laravel.com/validation"
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 
 	"app/models"
@@ -49,10 +50,37 @@ type AuthorizationRule struct {
 	Actions    []string `json:"actions"`
 }
 
+type ValidAuthorizationRules struct{}
+
+func (ValidAuthorizationRules) Implicit() bool { return true }
+
+func (ValidAuthorizationRules) Validate(_ context.Context, field validation.Field) error {
+	rules, ok := field.Value.([]AuthorizationRule)
+	if !ok || rules == nil || ValidateRules(rules) != nil {
+		return field.Fail("The :attribute field must contain valid ordered authorization rules.")
+	}
+	return nil
+}
+
 type AuthorizationResult struct {
 	Matched bool     `json:"matched"`
 	Actions []string `json:"actions"`
 	Index   int      `json:"index"`
+}
+
+type GroupPolicy struct {
+	Name  string
+	Rules []AuthorizationRule
+}
+
+func EvaluateAccount(userRules []AuthorizationRule, groups []GroupPolicy, context AuthorizationContext) (AuthorizationResult, error) {
+	rules := append([]AuthorizationRule{}, userRules...)
+	context.Principal.Groups = make([]string, 0, len(groups))
+	for _, group := range groups {
+		context.Principal.Groups = append(context.Principal.Groups, group.Name)
+		rules = append(rules, group.Rules...)
+	}
+	return Evaluate(rules, context)
 }
 
 func Evaluate(rules []AuthorizationRule, context AuthorizationContext) (AuthorizationResult, error) {
@@ -264,4 +292,48 @@ func UserAuthorizationRules(ctx context.Context, userID int64) ([]AuthorizationR
 		rules = append(rules, AuthorizationRule{Expression: row.Expression, Actions: actions})
 	}
 	return rules, nil
+}
+
+func GroupAuthorizationRules(ctx context.Context, groupID int64) ([]AuthorizationRule, error) {
+	rows, err := model.Query[models.GroupAuthorizationRule]().
+		WhereEq("group_id", groupID).OrderBy("position").OrderBy("id").Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rules := make([]AuthorizationRule, 0, len(rows))
+	for _, row := range rows {
+		var actions []string
+		if err := json.Unmarshal([]byte(row.Actions), &actions); err != nil {
+			return nil, err
+		}
+		rules = append(rules, AuthorizationRule{Expression: row.Expression, Actions: actions})
+	}
+	return rules, nil
+}
+
+func AccountAuthorizationPolicy(ctx context.Context, userID int64) ([]AuthorizationRule, []GroupPolicy, []string, error) {
+	userRules, err := UserAuthorizationRules(ctx, userID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	memberships, err := model.Query[models.GroupMembership]().
+		WhereEq("user_id", userID).OrderBy("position").OrderBy("id").Get(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	groups := make([]GroupPolicy, 0, len(memberships))
+	names := make([]string, 0, len(memberships))
+	for _, membership := range memberships {
+		group, err := model.Find[models.Group](ctx, membership.GroupID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		rules, err := GroupAuthorizationRules(ctx, group.ID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		groups = append(groups, GroupPolicy{Name: group.Name, Rules: rules})
+		names = append(names, group.Name)
+	}
+	return userRules, groups, names, nil
 }

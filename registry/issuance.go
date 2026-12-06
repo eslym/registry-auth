@@ -69,13 +69,13 @@ func issueToken(ctx context.Context, parentID, password string, requested []Scop
 		return TokenResponse{}, fmt.Errorf("parse parent scope ceiling: %w", err)
 	}
 	granted := intersectScopes(requested, available)
-	rules, err := UserAuthorizationRules(ctx, user.ID)
+	rules, groups, names, err := AccountAuthorizationPolicy(ctx, user.ID)
 	if err != nil {
-		return TokenResponse{}, fmt.Errorf("read user authorization rules: %w", err)
+		return TokenResponse{}, fmt.Errorf("read account authorization policy: %w", err)
 	}
-	granted, err = filterScopesByAuthorization(granted, rules, user, "pat")
+	granted, err = filterScopesByAuthorization(granted, rules, groups, names, user, "pat")
 	if err != nil {
-		return TokenResponse{}, fmt.Errorf("evaluate user authorization rules: %w", err)
+		return TokenResponse{}, fmt.Errorf("evaluate account authorization policy: %w", err)
 	}
 	if len(requested) > 0 && len(granted) == 0 {
 		return TokenResponse{}, ErrInsufficientScope
@@ -99,11 +99,11 @@ func issueToken(ctx context.Context, parentID, password string, requested []Scop
 	return response, nil
 }
 
-func filterScopesByAuthorization(scopes []Scope, rules []AuthorizationRule, user models.User, credentialKind string) ([]Scope, error) {
+func filterScopesByAuthorization(scopes []Scope, rules []AuthorizationRule, groups []GroupPolicy, names []string, user models.User, credentialKind string) ([]Scope, error) {
 	granted := make([]Scope, 0, len(scopes))
 	for _, scope := range scopes {
-		result, err := Evaluate(rules, AuthorizationContext{
-			Principal:  Principal{ID: fmt.Sprint(user.ID), Name: user.Name, Email: user.Email, Groups: []string{}},
+		result, err := EvaluateAccount(rules, groups, AuthorizationContext{
+			Principal:  Principal{ID: fmt.Sprint(user.ID), Name: user.Name, Email: user.Email, Groups: names},
 			Resource:   Resource{Type: scope.Type, Name: scope.Name},
 			Credential: Credential{Kind: credentialKind},
 		})

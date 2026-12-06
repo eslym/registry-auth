@@ -11,4 +11,7 @@ var All = []db.Migration{
 	{Name: "2026_12_05_000003_create_browser_authentication", Run: createBrowserAuthentication},
 	{Name: "2026_12_05_000004_create_opaque_login_requests", Run: createOpaqueLoginRequests},
 	{Name: "2026_12_06_000001_create_user_authorization_rules", Run: createUserAuthorizationRules},
+	{Name: "2026_12_06_000002_create_groups", Run: createGroups},
+	{Name: "2026_12_06_000003_create_group_memberships", Run: createGroupMemberships},
+	{Name: "2026_12_06_000004_create_group_authorization_rules", Run: createGroupAuthorizationRules},
 }

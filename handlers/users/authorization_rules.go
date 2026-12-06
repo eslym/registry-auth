@@ -23,19 +23,7 @@ type UpdateAuthorizationRulesInput struct {
 }
 
 func (f *UpdateAuthorizationRulesInput) Rules() validation.Rules {
-	return validation.For(f, rule.Field(&f.AuthorizationRules, ValidAuthorizationRules{}))
-}
-
-type ValidAuthorizationRules struct{}
-
-func (ValidAuthorizationRules) Implicit() bool { return true }
-
-func (ValidAuthorizationRules) Validate(_ context.Context, field validation.Field) error {
-	rules, ok := field.Value.([]registry.AuthorizationRule)
-	if !ok || rules == nil || registry.ValidateRules(rules) != nil {
-		return field.Fail("The :attribute field must contain valid ordered authorization rules.")
-	}
-	return nil
+	return validation.For(f, rule.Field(&f.AuthorizationRules, registry.ValidAuthorizationRules{}))
 }
 
 func EditAuthorizationRules(r *web.Request) *web.Response {
@@ -46,14 +34,14 @@ func EditAuthorizationRules(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.AdministerUsers()); err != nil {
 		return web.Fail(err)
 	}
-	rules, err := registry.UserAuthorizationRules(r, user.ID)
+	rules, _, groupNames, err := registry.AccountAuthorizationPolicy(r, user.ID)
 	if err != nil {
 		return web.Fail(err)
 	}
 	return inertia.Render("AuthorizationRules/Edit", inertia.Props{
 		"user":    map[string]any{"id": user.ID, "name": user.Name, "email": user.Email},
 		"rules":   rules,
-		"context": map[string]any{"groups": []string{}},
+		"context": map[string]any{"groups": groupNames},
 	})
 }
 

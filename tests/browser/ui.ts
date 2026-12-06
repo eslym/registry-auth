@@ -63,6 +63,7 @@ try {
 
     await signIn();
     assert.equal(await page.getByRole('link', { name: 'Home' }).count(), 1);
+    assert.equal(await page.getByRole('link', { name: 'Groups', exact: true }).count(), 1);
     await page.getByRole('button', { name: 'Use dark theme' }).click();
     await page.getByRole('button', { name: 'Use light theme' }).waitFor();
     await page.getByRole('button', { name: 'Use light theme' }).click();
@@ -199,6 +200,7 @@ try {
     await ordinaryPage.getByLabel('Password').fill('ordinary user password');
     await ordinaryPage.getByRole('button', { name: 'Sign in' }).click();
     await ordinaryPage.waitForURL('**/dashboard');
+    assert.equal(await ordinaryPage.getByRole('link', { name: 'Groups', exact: true }).count(), 0);
     const deniedAdminPage = await ordinaryPage.goto(`${origin}/users`);
     assert.equal(deniedAdminPage?.status(), 403, 'ordinary users cannot view account administration');
     const deniedRuleEditor = await ordinaryPage.goto(ordinaryRulesHref);
@@ -222,6 +224,289 @@ try {
     }, ordinaryRulesHref);
     assert.equal(deniedRulePreview, 403, 'ordinary users cannot preview account authorization rules');
 
+    const ordinaryUserId = Number(ordinaryRulesHref.match(/\/users\/(\d+)\/authorization-rules$/)?.[1]);
+    assert.ok(
+        Number.isInteger(ordinaryUserId) && ordinaryUserId > 0,
+        'ordinary account id is present in its rule-editor URL',
+    );
+    const groupsPage = await page.goto(`${origin}/groups`);
+    assert.equal(groupsPage?.status(), 200, 'administrator can open group administration');
+    const groupPageData = async () => {
+        const raw = await page.locator('script[data-page]').textContent();
+        assert.ok(raw, 'Inertia group page data is available');
+        return JSON.parse(raw) as {
+            component: string;
+            props: {
+                groups: Array<{ id: number; name: string; rules: Array<{ expression: string; actions: string[] }> }>;
+                users: Array<{ id: number; group_ids: number[] }>;
+            };
+        };
+    };
+    const groupRequest = async (method: string, path: string, body?: unknown) =>
+        page.evaluate(
+            async ({ method, path, body }) => {
+                const response = await fetch(path, {
+                    method,
+                    headers: {
+                        Accept: 'text/html, application/xhtml+xml',
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-Inertia': 'true',
+                        'X-Inertia-Version':
+                            JSON.parse(document.querySelector('script[data-page]')?.textContent ?? '{}').version ?? '',
+                    },
+                    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+                });
+                return {
+                    method,
+                    path,
+                    status: response.status,
+                    text: await response.text(),
+                    url: response.url,
+                    redirected: response.redirected,
+                    allow: response.headers.get('Allow'),
+                };
+            },
+            { method, path, body },
+        );
+    const createGroup = async (name: string) => {
+        const response = await groupRequest('POST', '/groups', { name });
+        assert.ok(response.status < 400, `create group ${name}: ${response.status} ${response.text}`);
+        await page.goto(`${origin}/groups`);
+        const data = await groupPageData();
+        const group = data.props.groups.find((item) => item.name === name);
+        assert.ok(group, `created group ${name} appears in persisted group list`);
+        return group.id;
+    };
+    const firstGroupId = await createGroup('browser-first');
+    const secondGroupId = await createGroup('browser-second');
+    const groupRules = new Map<number, Array<{ expression: string; actions: string[] }>>();
+    let savedUserRules: Array<{ expression: string; actions: string[] }> = [];
+    const saveGroupRules = async (groupId: number, rules: Array<{ expression: string; actions: string[] }>) => {
+        const response = await groupRequest('PUT', `/groups/${groupId}/authorization-rules`, { rules });
+        assert.ok(
+            response.status < 400,
+            `save group rules: request=${response.method} ${response.path}, response=${response.status} ${response.text}, final=${response.url}, redirected=${response.redirected}, allow=${response.allow}`,
+        );
+        groupRules.set(groupId, rules);
+    };
+    const setMemberships = async (groupIds: number[]) => {
+        const response = await groupRequest('PUT', `/users/${ordinaryUserId}/groups`, { group_ids: groupIds });
+        assert.ok(response.status < 400, `replace ordered memberships: ${response.status} ${response.text}`);
+    };
+    const setUserRules = async (rules: Array<{ expression: string; actions: string[] }>) => {
+        const response = await groupRequest('PUT', `/users/${ordinaryUserId}/authorization-rules`, { rules });
+        assert.ok(response.status < 400, `save user rules: ${response.status} ${response.text}`);
+        savedUserRules = rules;
+    };
+    const previewGroup = async (groupId: number) => {
+        const rules = groupRules.get(groupId);
+        assert.ok(rules, `group ${groupId} has a known saved draft`);
+        const response = await groupRequest('POST', `/groups/${groupId}/authorization-rules/preview`, {
+            user_id: ordinaryUserId,
+            rules,
+            resource_type: 'repository',
+            resource_name: 'team/app',
+            credential_kind: 'pat',
+        });
+        assert.equal(response.status, 200, `effective preview: ${response.text}`);
+        return JSON.parse(response.text) as { matched: boolean; actions: string[]; index: number };
+    };
+    const previewAccount = async () => {
+        const response = await groupRequest('POST', `/users/${ordinaryUserId}/authorization-rules/preview`, {
+            rules: savedUserRules,
+            resource_type: 'repository',
+            resource_name: 'team/app',
+            credential_kind: 'pat',
+        });
+        assert.equal(response.status, 200, `account preview: ${response.text}`);
+        return JSON.parse(response.text) as { matched: boolean; actions: string[]; index: number };
+    };
+    await saveGroupRules(firstGroupId, [{ expression: 'true', actions: [] }]);
+    await saveGroupRules(secondGroupId, [{ expression: 'true', actions: ['push'] }]);
+    await setMemberships([firstGroupId, secondGroupId]);
+    await setUserRules([{ expression: 'principal_groups[0] == "browser-first"', actions: ['pull'] }]);
+    let effective = await previewGroup(firstGroupId);
+    assert.deepEqual(
+        effective.actions,
+        ['pull'],
+        'saved user rule sees the ordered group names and precedes every group rule',
+    );
+    await setUserRules([{ expression: 'true', actions: [] }]);
+    effective = await previewGroup(firstGroupId);
+    assert.equal(effective.matched, true);
+    assert.deepEqual(effective.actions, [], 'empty user grant explicitly denies group grants');
+    await setUserRules([{ expression: 'resource_name == "elsewhere"', actions: ['delete'] }]);
+    effective = await previewGroup(firstGroupId);
+    assert.equal(effective.matched, true);
+    assert.deepEqual(effective.actions, [], 'first group empty grant denies later group grant');
+    await setMemberships([secondGroupId, firstGroupId]);
+    effective = await previewGroup(secondGroupId);
+    assert.deepEqual(effective.actions, ['push'], 'membership reorder changes the first effective group immediately');
+    await saveGroupRules(secondGroupId, [{ expression: 'true', actions: ['pull'] }]);
+    effective = await previewGroup(secondGroupId);
+    assert.deepEqual(effective.actions, ['pull'], 'saved group rule changes apply to the next preview');
+    await setMemberships([firstGroupId]);
+    effective = await previewGroup(firstGroupId);
+    assert.deepEqual(effective.actions, [], 'removing the granting group immediately changes effective access');
+    await setMemberships([]);
+    effective = await previewAccount();
+    assert.equal(effective.matched, false, 'account preview after removing every membership contains no group grant');
+    effective = await previewGroup(firstGroupId);
+    assert.equal(effective.matched, false, 'group preview only evaluates groups in the account’s saved memberships');
+    await setMemberships([secondGroupId, firstGroupId]);
+
+    await page.goto(`${origin}/groups`);
+    const ordinaryMembershipCard = page
+        .locator('article')
+        .filter({ has: page.getByRole('heading', { name: 'Ordinary User', exact: true }) });
+    await ordinaryMembershipCard
+        .getByRole('button', { name: 'Move browser-first membership up for Ordinary User' })
+        .click();
+    const reorderedMemberships = page.waitForResponse(
+        (response) =>
+            response.request().method() === 'PUT' &&
+            new URL(response.url()).pathname === `/users/${ordinaryUserId}/groups`,
+    );
+    await ordinaryMembershipCard.getByRole('button', { name: 'Save order' }).click();
+    assert.ok((await reorderedMemberships).status() < 400, 'membership order is saved from the browser UI');
+    const runPagePreview = async (groupName: string) => {
+        const groupCard = page
+            .locator('article')
+            .filter({ has: page.locator('button[aria-expanded]').filter({ hasText: groupName }) });
+        const disclosure = groupCard.locator('button[aria-expanded]');
+        if ((await disclosure.getAttribute('aria-expanded')) !== 'true') await disclosure.click();
+        await groupCard.getByLabel('Account').selectOption(String(ordinaryUserId));
+        const response = page.waitForResponse((item) =>
+            new URL(item.url()).pathname.endsWith('/authorization-rules/preview'),
+        );
+        await groupCard.getByRole('button', { name: 'Run preview' }).click();
+        assert.equal((await response).status(), 200, `${groupName} account preview is available`);
+        return groupCard.getByRole('status').innerText();
+    };
+    assert.match(
+        await runPagePreview('browser-first'),
+        /none \(deny\)/,
+        'browser preview observes the reordered first group deny',
+    );
+    const removeFirstMembership = ordinaryMembershipCard.getByRole('button', {
+        name: 'Remove browser-first from Ordinary User',
+    });
+    await removeFirstMembership.click();
+    const removedMembership = page.waitForResponse(
+        (response) =>
+            response.request().method() === 'PUT' &&
+            new URL(response.url()).pathname === `/users/${ordinaryUserId}/groups`,
+    );
+    await ordinaryMembershipCard.getByRole('button', { name: 'Save order' }).click();
+    assert.ok((await removedMembership).status() < 400, 'membership removal is saved from the browser UI');
+    assert.match(
+        await runPagePreview('browser-second'),
+        /Actions: pull/,
+        'preview reflects the remaining membership immediately',
+    );
+    await ordinaryMembershipCard.getByLabel('Add group').selectOption(String(firstGroupId));
+    await ordinaryMembershipCard.getByRole('button', { name: 'Add membership' }).click();
+    const restoreMembership = page.waitForResponse(
+        (response) =>
+            response.request().method() === 'PUT' &&
+            new URL(response.url()).pathname === `/users/${ordinaryUserId}/groups`,
+    );
+    await ordinaryMembershipCard.getByRole('button', { name: 'Save order' }).click();
+    assert.ok(
+        (await restoreMembership).status() < 400,
+        'ordered memberships are restored for restart persistence coverage',
+    );
+
+    await page.getByLabel('Group name').first().fill('browser-temporary');
+    const createdGroup = page.waitForResponse(
+        (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/groups',
+    );
+    await page.getByRole('button', { name: 'Create group' }).click();
+    assert.ok((await createdGroup).status() < 400, 'group creation works from the browser form');
+    const temporaryGroupCard = page
+        .locator('article')
+        .filter({ has: page.locator('button[aria-expanded]').filter({ hasText: 'browser-temporary' }) });
+    await temporaryGroupCard.waitFor();
+    await temporaryGroupCard.locator('button[aria-expanded]').click();
+    await temporaryGroupCard.getByLabel('Group name').fill('browser-renamed');
+    const renamedGroup = page.waitForResponse(
+        (response) => response.request().method() === 'PUT' && /\/groups\/\d+$/.test(new URL(response.url()).pathname),
+    );
+    await temporaryGroupCard.getByRole('button', { name: 'Save name' }).click();
+    assert.ok((await renamedGroup).status() < 400, 'group rename works from the browser form');
+    await page.getByRole('button', { name: /browser-renamed/ }).waitFor();
+    const renamedGroupCard = page
+        .locator('article')
+        .filter({ has: page.locator('button[aria-expanded]').filter({ hasText: 'browser-renamed' }) });
+    page.once('dialog', (dialog) => dialog.accept());
+    const deletedGroup = page.waitForResponse(
+        (response) =>
+            response.request().method() === 'DELETE' && /\/groups\/\d+$/.test(new URL(response.url()).pathname),
+    );
+    await renamedGroupCard.getByRole('button', { name: 'Delete group' }).click();
+    assert.ok((await deletedGroup).status() < 400, 'group deletion works from the browser form');
+
+    const forbiddenGroupsPage = await ordinaryPage.goto(`${origin}/groups`);
+    assert.equal(forbiddenGroupsPage?.status(), 403, 'ordinary users cannot open group administration');
+    for (const [label, method, path, body] of [
+        ['group edit', 'PUT', `/groups/${firstGroupId}`, { name: 'changed' }],
+        ['group rule edit', 'PUT', `/groups/${firstGroupId}/authorization-rules`, { rules: [] }],
+        [
+            'group preview',
+            'POST',
+            `/groups/${firstGroupId}/authorization-rules/preview`,
+            {
+                user_id: ordinaryUserId,
+                rules: [],
+                resource_type: 'repository',
+                resource_name: 'team/app',
+                credential_kind: 'pat',
+            },
+        ],
+        ['membership edit', 'PUT', `/users/${ordinaryUserId}/groups`, { group_ids: [firstGroupId] }],
+    ] as const) {
+        const status = await ordinaryPage.evaluate(
+            async ({ method, path, body }) => {
+                const response = await fetch(path, {
+                    method,
+                    headers: {
+                        Accept: 'application/json',
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                    body: JSON.stringify(body),
+                });
+                return response.status;
+            },
+            { method, path, body },
+        );
+        assert.equal(status, 403, `ordinary users cannot use direct ${label} requests`);
+    }
+
+    await page.goto(`${origin}/dashboard`);
+    await waitForContinue('SESSION_READY');
+    await page.reload();
+    if ((await page.getByRole('heading', { name: 'Welcome back, Administrator' }).count()) === 0) {
+        throw new Error(
+            `administrator session did not survive reload at ${page.url()}: ${await page.locator('body').innerText()}`,
+        );
+    }
+    await page.goto(adminRulesHref);
+    assert.equal(await page.locator('article').count(), 2, 'ordered rules persist across an application restart');
+    await page.goto(`${origin}/groups`);
+    const persistedGroups = await groupPageData();
+    assert.equal(persistedGroups.component, 'Groups/Index');
+    assert.deepEqual(
+        persistedGroups.props.users.find((user) => user.id === ordinaryUserId)?.group_ids,
+        [secondGroupId, firstGroupId],
+        'ordered memberships persist across an application restart',
+    );
+    effective = await previewGroup(secondGroupId);
+    assert.deepEqual(effective.actions, ['pull'], 'group rules and effective preview survive an application restart');
+    await page.goto(`${origin}/dashboard`);
+
+    await page.goto(`${origin}/users`);
     await waitForContinue('DELETE_USER_READY');
     page.once('dialog', (dialog) => dialog.accept());
     const deleteResponse = page.waitForResponse(
@@ -237,18 +522,6 @@ try {
     await ordinaryPage.reload();
     await ordinaryPage.waitForURL('**/login');
     await ordinaryPage.close();
-
-    await page.goto(`${origin}/dashboard`);
-    await waitForContinue('SESSION_READY');
-    await page.reload();
-    if ((await page.getByRole('heading', { name: 'Welcome back, Administrator' }).count()) === 0) {
-        throw new Error(
-            `administrator session did not survive reload at ${page.url()}: ${await page.locator('body').innerText()}`,
-        );
-    }
-    await page.goto(adminRulesHref);
-    assert.equal(await page.locator('article').count(), 2, 'ordered rules persist across an application restart');
-    await page.goto(`${origin}/dashboard`);
 
     const mismatch = await page.evaluate(async () => {
         const result = await fetch('/dashboard', {

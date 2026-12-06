@@ -1,6 +1,6 @@
-# User authorization rules
+# Authorization rules
 
-Administrators manage each user's rules at that user's **Authorization rules** page. Rules are evaluated in their displayed order. The first expression that evaluates to `true` supplies the complete action list; an empty list is an explicit deny. If nothing matches, or evaluation fails, access is denied. Matching rules are never combined.
+Administrators manage a user's rules on that account's **Authorization rules** page and group rules on the **Groups** page. The effective account policy checks the user's rules first, then each group's rules in explicit membership order. Rules within each policy are evaluated in displayed order. The first expression that evaluates to `true` supplies the complete action list; an empty list is an explicit deny. If nothing matches, or evaluation fails, access is denied. Matching rules are never combined.
 
 Rules use CEL with these variables:
 
@@ -9,7 +9,7 @@ Rules use CEL with these variables:
 | `principal_id` | string | Stable application user ID, represented as text |
 | `principal_name` | string | User's display name |
 | `principal_email` | string | User's account email |
-| `principal_groups` | list of strings | Group names; currently empty until group memberships are introduced |
+| `principal_groups` | list of strings | Group names in the user's explicit membership order |
 | `resource_type` | string | Registry resource type, such as `repository` |
 | `resource_name` | string | Registry resource name |
 | `credential_kind` | string | Credential category, currently `pat` for personal access tokens |
@@ -44,4 +44,6 @@ Brace alternatives are limited to four nested levels and 32 fully expanded patte
 
 Glob matching is bounded to 50,000 matcher operations per call. The existing 10-unit CEL budget is shared across the entire ordered policy evaluation. A glob call costs at least one unit, otherwise `ceil((pattern scalar count + 1) × (candidate scalar count + 1) × expanded alternative count / 1,000)` units; ordinary CEL operations also consume that shared budget. Over-budget expressions, malformed patterns, and invalid candidate names cannot grant access. Save-time validation checks literal glob patterns, while the preview runs the same evaluator used by registry authorization, including dynamic patterns and runtime budget exhaustion.
 
-Actions are explicit registry operations: `pull`, `push`, and `delete`. A policy grant remains bounded by the personal access token's own scope and the requested and issued registry access token scopes. Administrator status grants no content access.
+Actions are explicit registry operations: `pull`, `push`, and `delete`. The effective account policy evaluates the user's ordered rules first, followed by each group's ordered rules in membership order. The first matching rule wins; its actions replace, rather than add to, any later grants. An empty action list explicitly denies access. Evaluation errors, including aggregate cost exhaustion across the complete ordered policy, deny without falling through to another rule or group.
+
+Administrators manage group names, group rules, and each user's ordered memberships from the Groups page. Group and membership changes are persisted and affect the next registry authorization check for existing registry access tokens; they never expand the scope ceiling stored on an already-issued bearer.

@@ -19,7 +19,7 @@
     }
 </script>
 
-<div class:dark class="min-h-screen bg-slate-50 text-slate-900 transition-colors">
+<div class={['min-h-screen bg-slate-50 text-slate-900 transition-colors', { dark }]}>
     <header class="border-b border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
         <div class="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
             <Link href="/dashboard" class="flex items-center gap-3 text-lg font-semibold tracking-tight">
@@ -31,6 +31,7 @@
                     <Link href="/dashboard" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Home</Link>
                     {#if page.props.auth.user.administrator}
                         <Link href="/users" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Users</Link>
+                        <Link href="/groups" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Groups</Link>
                     {/if}
                     <span class="hidden text-slate-600 sm:inline dark:text-slate-300">{page.props.auth.user.name}</span>
                     <button type="button" onclick={toggleTheme} aria-label={dark ? 'Use light theme' : 'Use dark theme'} class="rounded-md border border-slate-300 px-3 py-1.5 hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-800">

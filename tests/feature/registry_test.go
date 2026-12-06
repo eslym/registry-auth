@@ -32,6 +32,7 @@ import (
 	"app/database/migrations"
 	"app/models"
 	"app/opaqueauth"
+	"app/registry"
 )
 
 func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
@@ -240,6 +241,61 @@ localhost:%d {
 		t.Fatal("granted pull scope was not accepted")
 	}
 	response.Body.Close()
+	group := models.Group{Name: "release"}
+	if err := model.Create(fixtureDB.Context(t.Context()), &group); err != nil {
+		t.Fatal(err)
+	}
+	membership := models.GroupMembership{UserID: fixtureUser.ID, GroupID: group.ID, Position: 0}
+	if err := model.Create(fixtureDB.Context(t.Context()), &membership); err != nil {
+		t.Fatal(err)
+	}
+	groupRule := models.GroupAuthorizationRule{
+		GroupID: group.ID, Position: 0, Expression: `principal_groups[0] == "release" && resource_name == "fixture"`,
+		Actions: `["pull"]`,
+	}
+	if err := model.Create(fixtureDB.Context(t.Context()), &groupRule); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixturePolicy.Update(fixtureDB.Context(t.Context()), db.Values{"expression": `resource_name == "elsewhere"`}); err != nil {
+		t.Fatal(err)
+	}
+	policyRules, policyGroups, policyNames, policyErr := registry.AccountAuthorizationPolicy(fixtureDB.Context(t.Context()), fixtureUser.ID)
+	if policyErr != nil {
+		t.Fatal(policyErr)
+	}
+	policyResult, policyErr := registry.EvaluateAccount(policyRules, policyGroups, registry.AuthorizationContext{
+		Principal:  registry.Principal{ID: fmt.Sprint(fixtureUser.ID), Groups: policyNames},
+		Resource:   registry.Resource{Type: "repository", Name: "fixture"},
+		Credential: registry.Credential{Kind: "pat"},
+	})
+	if policyErr != nil || !policyResult.Matched {
+		t.Fatalf("group policy did not authorize fixture: rules=%+v groups=%+v names=%v result=%+v err=%v", policyRules, policyGroups, policyNames, policyResult, policyErr)
+	}
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	if response.StatusCode == http.StatusUnauthorized {
+		t.Fatalf("existing bearer did not use the current ordered group policy: %s", response.Header.Get("WWW-Authenticate"))
+	}
+	response.Body.Close()
+	if err := model.Update(fixtureDB.Context(t.Context()), &groupRule, db.Values{"actions": "[]"}); err != nil {
+		t.Fatal(err)
+	}
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("live group-rule reduction did not revoke existing bearer authority: status=%d", response.StatusCode)
+	}
+	response.Body.Close()
+	groupRule.Actions = `["pull"]`
+	if err := model.Save(fixtureDB.Context(t.Context()), &groupRule); err != nil {
+		t.Fatal(err)
+	}
+	if err := model.Delete(fixtureDB.Context(t.Context()), &membership); err != nil {
+		t.Fatal(err)
+	}
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("membership removal did not revoke existing bearer authority: status=%d", response.StatusCode)
+	}
+	response.Body.Close()
 	policyUpdate := db.Table("user_authorization_rules").WhereEq("user_id", fixtureUser.ID).WhereEq("position", 0)
 	if _, err := policyUpdate.Update(fixtureDB.Context(t.Context()), db.Values{"actions": "[]"}); err != nil {
 		t.Fatal(err)
@@ -259,7 +315,10 @@ localhost:%d {
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("token issuance exceeded current user policy: status=%d", response.StatusCode)
 	}
-	if _, err := policyUpdate.Update(fixtureDB.Context(t.Context()), db.Values{"actions": `["pull"]`}); err != nil {
+	if _, err := policyUpdate.Update(fixtureDB.Context(t.Context()), db.Values{
+		"expression": `resource_type == "repository" && glob("fi*ure", resource_name)`,
+		"actions":    `["pull"]`,
+	}); err != nil {
 		t.Fatal(err)
 	}
 	response = requestToken(fmt.Sprintf("https://localhost:%d/v2/other/manifests/latest", port), "Bearer "+tokenResponse.Token)

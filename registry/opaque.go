@@ -90,12 +90,12 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 		if !hasScope(issuedScopes, requested) || !hasScope(currentScopes, requested) {
 			return fail("insufficient_scope")
 		}
-		rules, err := UserAuthorizationRules(ctx, record.UserID)
+		rules, groups, names, err := AccountAuthorizationPolicy(ctx, record.UserID)
 		if err != nil {
 			return fail("authorization database unavailable")
 		}
-		effective, err := Evaluate(rules, AuthorizationContext{
-			Principal:  Principal{ID: fmt.Sprint(record.UserID), Name: record.UserName, Email: record.Subject, Groups: []string{}},
+		effective, err := EvaluateAccount(rules, groups, AuthorizationContext{
+			Principal:  Principal{ID: fmt.Sprint(record.UserID), Name: record.UserName, Email: record.Subject, Groups: names},
 			Resource:   Resource{Type: requested.Resource.Type, Name: requested.Resource.Name},
 			Credential: Credential{Kind: "pat"},
 		})
