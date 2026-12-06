@@ -3,7 +3,9 @@ package groups
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
@@ -47,7 +49,7 @@ type MembershipInput struct {
 }
 
 func (f *MembershipInput) Rules() validation.Rules {
-	return validation.For(f, rule.Field(&f.GroupIDs, rule.Max(64), rule.Each(rule.Distinct, model.Exists[models.Group]())))
+	return validation.For(f, rule.Field(&f.GroupIDs, rule.Max(registry.MaxGroups), rule.Each(rule.Distinct, model.Exists[models.Group]())))
 }
 
 type GroupView struct {
@@ -70,27 +72,35 @@ func Index(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	groupIDs := make([]int64, len(rows))
+	for i, group := range rows {
+		groupIDs[i] = group.ID
+	}
+	rulesByGroup, err := registry.GroupAuthorizationRulesForGroups(r, groupIDs)
+	if err != nil {
+		return web.Fail(err)
+	}
 	groups := make([]GroupView, 0, len(rows))
 	for _, group := range rows {
-		rules, err := registry.GroupAuthorizationRules(r, group.ID)
-		if err != nil {
-			return web.Fail(err)
-		}
-		groups = append(groups, GroupView{Group: group, Rules: rules})
+		groups = append(groups, GroupView{Group: group, Rules: rulesByGroup[group.ID]})
 	}
 	userRows, err := model.Query[models.User]().OrderBy("name").OrderBy("id").Get(r)
 	if err != nil {
 		return web.Fail(err)
 	}
+	membershipRows, err := model.Query[models.GroupMembership]().OrderBy("user_id").OrderBy("position").OrderBy("id").Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	groupIDsByUser := make(map[int64][]int64, len(userRows))
+	for _, membership := range membershipRows {
+		groupIDsByUser[membership.UserID] = append(groupIDsByUser[membership.UserID], membership.GroupID)
+	}
 	users := make([]UserView, 0, len(userRows))
 	for _, user := range userRows {
-		memberships, err := model.Query[models.GroupMembership]().WhereEq("user_id", user.ID).OrderBy("position").OrderBy("id").Get(r)
-		if err != nil {
-			return web.Fail(err)
-		}
-		view := UserView{ID: user.ID, Name: user.Name, Email: user.Email, GroupIDs: make([]int64, 0, len(memberships))}
-		for _, membership := range memberships {
-			view.GroupIDs = append(view.GroupIDs, membership.GroupID)
+		view := UserView{ID: user.ID, Name: user.Name, Email: user.Email, GroupIDs: groupIDsByUser[user.ID]}
+		if view.GroupIDs == nil {
+			view.GroupIDs = []int64{}
 		}
 		users = append(users, view)
 	}
@@ -100,7 +110,7 @@ func Index(r *web.Request) *web.Response {
 func Store(r *web.Request) *web.Response {
 	actor := models.CurrentUser(r)
 	if err := auth.Authorize(r, models.AdministerGroups()); err != nil {
-		return web.Fail(err)
+		return deniedMutation(r, actor, "groups", "groups.created", err)
 	}
 	input, err := r.Validate[GroupInput]()
 	if err != nil {
@@ -122,7 +132,7 @@ func Store(r *web.Request) *web.Response {
 func Update(r *web.Request) *web.Response {
 	actor := models.CurrentUser(r)
 	if err := auth.Authorize(r, models.AdministerGroups()); err != nil {
-		return web.Fail(err)
+		return deniedMutation(r, actor, r.PathValue("group"), "groups.updated", err)
 	}
 	group, err := model.FromRoute[models.Group](r, "group")
 	if err != nil {
@@ -148,7 +158,7 @@ func Update(r *web.Request) *web.Response {
 func Destroy(r *web.Request) *web.Response {
 	actor := models.CurrentUser(r)
 	if err := auth.Authorize(r, models.AdministerGroups()); err != nil {
-		return web.Fail(err)
+		return deniedMutation(r, actor, r.PathValue("group"), "groups.deleted", err)
 	}
 	group, err := model.FromRoute[models.Group](r, "group")
 	if err != nil {
@@ -169,7 +179,7 @@ func Destroy(r *web.Request) *web.Response {
 func UpdateAuthorizationRules(r *web.Request) *web.Response {
 	actor := models.CurrentUser(r)
 	if err := auth.Authorize(r, models.AdministerGroups()); err != nil {
-		return web.Fail(err)
+		return deniedMutation(r, actor, r.PathValue("group"), "group_authorization_rules.updated", err)
 	}
 	group, err := model.FromRoute[models.Group](r, "group")
 	if err != nil {
@@ -265,7 +275,7 @@ func (f *GroupPreviewInput) Rules() validation.Rules {
 func UpdateUserMemberships(r *web.Request) *web.Response {
 	actor := models.CurrentUser(r)
 	if err := auth.Authorize(r, models.AdministerGroups()); err != nil {
-		return web.Fail(err)
+		return deniedMutation(r, actor, r.PathValue("user"), "group_memberships.updated", err)
 	}
 	user, err := model.FromRoute[models.User](r, "user")
 	if err != nil {
@@ -304,4 +314,30 @@ func rejectAudit(r *web.Request, actor *models.User, target, event string, cause
 		return web.Fail(fmt.Errorf("%w; record rejected audit: %v", cause, err))
 	}
 	return web.Fail(cause)
+}
+
+func deniedMutation(r *web.Request, actor *models.User, target, event string, cause error) *web.Response {
+	var denial *auth.Denial
+	if !errors.As(cause, &denial) {
+		return web.Fail(cause)
+	}
+	if target != "groups" {
+		target = auditTargetID(target)
+	}
+	actorID := "anonymous"
+	if actor != nil {
+		actorID = fmt.Sprint(actor.ID)
+	}
+	if err := actions.AuditAuthentication(r, actorID, target, event, "rejected"); err != nil {
+		return web.Fail(fmt.Errorf("%w; record rejected audit: %v", cause, err))
+	}
+	return web.Fail(cause)
+}
+
+func auditTargetID(value string) string {
+	id, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || id <= 0 {
+		return "unknown"
+	}
+	return strconv.FormatInt(id, 10)
 }

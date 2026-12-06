@@ -14,7 +14,7 @@ Rules use CEL with these variables:
 | `resource_name` | string | Registry resource name |
 | `credential_kind` | string | Credential category, currently `pat` for personal access tokens |
 
-Credential secrets, mutable image metadata, database access, network access, and filesystem access are not in the policy environment. Expressions must compile to boolean, may contain at most 4,096 bytes, and are evaluated with a 10-unit CEL cost limit. Invalid expressions cannot be saved; runtime errors and budget exhaustion deny.
+Credential secrets, mutable image metadata, database access, network access, and filesystem access are not in the policy environment. Expressions must compile to boolean, may contain at most 4,096 bytes, and each user or group policy may contain at most 64 rules. A user may belong to at most 64 groups, so the flattened account policy is bounded at 4,160 rules. That count bound does not reset the 10-unit CEL cost budget: cost and glob runtime state are shared across the complete ordered evaluation. Invalid expressions cannot be saved; runtime errors and budget exhaustion deny.
 
 ## Repository glob predicate
 

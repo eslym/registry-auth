@@ -72,6 +72,36 @@ func TestAccountAuthorizationSharesBudgetAcrossGroupRules(t *testing.T) {
 	}
 }
 
+func TestAccountAuthorizationAllowsBoundedAggregateRulesAndKeepsUserPrecedence(t *testing.T) {
+	groups := make([]GroupPolicy, MaxGroups)
+	for i := range groups {
+		groups[i] = GroupPolicy{
+			Name:  fmt.Sprint(i),
+			Rules: []AuthorizationRule{{Expression: "true", Actions: []string{"pull"}}},
+		}
+	}
+	userRules := make([]AuthorizationRule, MaxRules)
+	for i := range userRules {
+		userRules[i] = AuthorizationRule{Expression: "false", Actions: []string{"push"}}
+	}
+	userRules[0].Expression = "true"
+
+	result, err := EvaluateAccount(userRules, groups, AuthorizationContext{})
+	if err != nil {
+		t.Fatalf("bounded per-principal and per-group rules should compose: %v", err)
+	}
+	if !result.Matched || len(result.Actions) != 1 || result.Actions[0] != "push" {
+		t.Fatalf("user rules should remain first across the aggregate: %+v", result)
+	}
+}
+
+func TestAccountAuthorizationRejectsTooManyGroups(t *testing.T) {
+	groups := make([]GroupPolicy, MaxGroups+1)
+	if _, err := EvaluateAccount(nil, groups, AuthorizationContext{}); err == nil {
+		t.Fatal("expected account group count above configured bound to fail closed")
+	}
+}
+
 func TestAuthorizationDeniesNoMatchAndRejectsInvalidOrNonBooleanRules(t *testing.T) {
 	context := AuthorizationContext{Resource: Resource{Type: "repository", Name: "team/app"}}
 	for _, expression := range []string{`resource_name == "elsewhere"`} {

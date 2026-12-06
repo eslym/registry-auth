@@ -418,6 +418,99 @@ try {
         'ordered memberships are restored for restart persistence coverage',
     );
 
+    await page.goto(`${origin}/groups`);
+    const firstGroupCard = page
+        .locator('article')
+        .filter({ has: page.locator('button[aria-expanded]').filter({ hasText: 'browser-first' }) });
+    await firstGroupCard.locator('button[aria-expanded]').click();
+    const groupRuleEditor = firstGroupCard.getByRole('region', { name: 'Authorization rules for browser-first' });
+    await groupRuleEditor.getByRole('button', { name: 'Add rule' }).click();
+    assert.equal(await groupRuleEditor.getByRole('heading', { name: 'Priority 2' }).count(), 1);
+    await groupRuleEditor.locator('textarea').nth(2).fill('true');
+    await groupRuleEditor.locator('textarea').nth(3).fill('push');
+    await groupRuleEditor.getByRole('button', { name: 'Run preview' }).click();
+    await groupRuleEditor.getByRole('status').filter({ hasText: 'First match: rule 1' }).waitFor();
+    assert.match(await groupRuleEditor.getByRole('status').innerText(), /none \(deny\)/);
+    await groupRuleEditor.getByLabel('Resource name').fill('team/edited');
+    assert.equal(await groupRuleEditor.getByRole('status').count(), 0, 'changing preview input clears the old result');
+    await groupRuleEditor.getByLabel('Resource name').fill('team/app');
+
+    let releaseStalePreview!: () => void;
+    let stalePreviewIntercepted!: () => void;
+    const stalePreviewGate = new Promise<void>((resolve) => (releaseStalePreview = resolve));
+    const stalePreviewRequest = new Promise<void>((resolve) => (stalePreviewIntercepted = resolve));
+    await page.route('**/authorization-rules/preview', async (route) => {
+        stalePreviewIntercepted();
+        await stalePreviewGate;
+        await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ matched: true, actions: ['push'], index: 0 }),
+        });
+    });
+    await groupRuleEditor.getByRole('button', { name: 'Run preview' }).click();
+    await stalePreviewRequest;
+    await groupRuleEditor.getByLabel('Resource name').fill('team/changed-during-preview');
+    releaseStalePreview();
+    await page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/authorization-rules/preview'));
+    assert.equal(
+        await groupRuleEditor.getByRole('status').count(),
+        0,
+        'stale preview response cannot restore old results',
+    );
+    await page.unroute('**/authorization-rules/preview');
+
+    await groupRuleEditor.locator('textarea').nth(0).fill('resource_type ==');
+    await groupRuleEditor.getByRole('button', { name: 'Save rules' }).click();
+    await groupRuleEditor.getByRole('alert').waitFor();
+    assert.notEqual(
+        (await groupRuleEditor.getByRole('alert').innerText()).trim(),
+        '',
+        'CEL validation failure is visible',
+    );
+    await groupRuleEditor.locator('textarea').nth(0).fill('resource_name == "elsewhere"');
+    await groupRuleEditor.getByRole('button', { name: 'Run preview' }).click();
+    await groupRuleEditor.getByRole('status').filter({ hasText: 'First match: rule 2' }).waitFor();
+    assert.match(await groupRuleEditor.getByRole('status').innerText(), /Actions: push/);
+
+    await groupRuleEditor.getByRole('button', { name: 'Move rule 2 up' }).click();
+    await groupRuleEditor.getByRole('button', { name: 'Run preview' }).click();
+    await groupRuleEditor.getByRole('status').filter({ hasText: 'First match: rule 1' }).waitFor();
+    assert.match(await groupRuleEditor.getByRole('status').innerText(), /Actions: push/);
+    await groupRuleEditor.getByRole('button', { name: 'Remove rule 2' }).click();
+    const groupRulesSavedFromUI = page.waitForResponse(
+        (response) =>
+            response.request().method() === 'PUT' &&
+            new URL(response.url()).pathname === `/groups/${firstGroupId}/authorization-rules`,
+    );
+    await groupRuleEditor.getByRole('button', { name: 'Save rules' }).click();
+    assert.ok(
+        (await groupRulesSavedFromUI).status() < 400,
+        'group rule edits, order and removal save from browser controls',
+    );
+    assert.equal(await groupRuleEditor.locator('article').count(), 0);
+    await page.reload();
+    const persistedGroupCard = page
+        .locator('article')
+        .filter({ has: page.locator('button[aria-expanded]').filter({ hasText: 'browser-first' }) });
+    await persistedGroupCard.locator('button[aria-expanded]').click();
+    assert.equal(
+        await persistedGroupCard
+            .getByRole('region', { name: 'Authorization rules for browser-first' })
+            .locator('textarea')
+            .count(),
+        2,
+        'saved group rule expression and actions persist after reload',
+    );
+    assert.equal(
+        await persistedGroupCard
+            .getByRole('region', { name: 'Authorization rules for browser-first' })
+            .locator('textarea')
+            .nth(0)
+            .inputValue(),
+        'true',
+    );
+
     await page.getByLabel('Group name').first().fill('browser-temporary');
     const createdGroup = page.waitForResponse(
         (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/groups',

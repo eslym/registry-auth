@@ -119,8 +119,11 @@ func TestNonAdministratorsCannotUseGroupOrMembershipEndpoints(t *testing.T) {
 	ordinaryClient.Get("/groups").AssertForbidden()
 	ordinaryClient.PostJSON("/groups", map[string]any{"name": "another"}).AssertForbidden()
 	ordinaryClient.PutJSON(path, map[string]any{"name": "changed"}).AssertForbidden()
+	ordinaryClient.PutJSON("/groups/sensitive-secret", map[string]any{"name": "changed"}).AssertForbidden()
 	ordinaryClient.Delete(path).AssertForbidden()
-	ordinaryClient.PutJSON(path+"/authorization-rules", map[string]any{"rules": []any{}}).AssertForbidden()
+	ordinaryClient.PutJSON(path+"/authorization-rules", map[string]any{
+		"rules": []map[string]any{{"expression": `resource_name == "secret-value"`, "actions": []string{"pull"}}},
+	}).AssertForbidden()
 	ordinaryClient.PostJSON(path+"/authorization-rules/preview", map[string]any{
 		"user_id": ordinary.ID, "rules": []any{}, "resource_type": "repository",
 		"resource_name": "team/app", "credential_kind": "pat",
@@ -128,6 +131,18 @@ func TestNonAdministratorsCannotUseGroupOrMembershipEndpoints(t *testing.T) {
 	ordinaryClient.PutJSON(fmt.Sprintf("/users/%d/groups", ordinary.ID), map[string]any{"group_ids": []int64{group.ID}}).AssertForbidden()
 	client.AssertDatabaseCount("groups", 1)
 	client.AssertDatabaseCount("group_memberships", 0)
+	for _, audit := range []db.Values{
+		{"actor": fmt.Sprint(ordinary.ID), "target": "groups", "event": "groups.created", "outcome": "rejected"},
+		{"actor": fmt.Sprint(ordinary.ID), "target": fmt.Sprint(group.ID), "event": "groups.updated", "outcome": "rejected"},
+		{"actor": fmt.Sprint(ordinary.ID), "target": "unknown", "event": "groups.updated", "outcome": "rejected"},
+		{"actor": fmt.Sprint(ordinary.ID), "target": fmt.Sprint(group.ID), "event": "groups.deleted", "outcome": "rejected"},
+		{"actor": fmt.Sprint(ordinary.ID), "target": fmt.Sprint(group.ID), "event": "group_authorization_rules.updated", "outcome": "rejected"},
+		{"actor": fmt.Sprint(ordinary.ID), "target": fmt.Sprint(ordinary.ID), "event": "group_memberships.updated", "outcome": "rejected"},
+	} {
+		client.AssertDatabaseHas("security_audit_events", audit)
+	}
+	client.AssertDatabaseMissing("security_audit_events", db.Values{"target": "secret-value"})
+	client.AssertDatabaseMissing("security_audit_events", db.Values{"target": "sensitive-secret"})
 }
 
 func TestMembershipReplacementValidatesDuplicatesAndUnknownGroups(t *testing.T) {
@@ -247,6 +262,13 @@ func TestAdministratorsCanRenameAndDeleteGroupsWithDependentState(t *testing.T) 
 	group, err := model.Query[models.Group]().First(client.Context())
 	if err != nil {
 		t.Fatal(err)
+	}
+	rulesByGroup, err := registry.GroupAuthorizationRulesForGroups(client.Context(), []int64{group.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rulesByGroup[group.ID] == nil || len(rulesByGroup[group.ID]) != 0 {
+		t.Fatalf("group without rules should have an empty rule slice, got %#v", rulesByGroup[group.ID])
 	}
 	adminClient.PutJSON(fmt.Sprintf("/groups/%d", group.ID), map[string]any{"name": "production"}).AssertRedirect("/groups")
 	client.AssertDatabaseHas("groups", db.Values{"id": group.ID, "name": "production"})

@@ -21,6 +21,8 @@ const (
 	MaxExpressionDepth = 64
 	MaxEvaluationCost  = 10
 	MaxRules           = 64
+	MaxGroups          = 64
+	MaxAccountRules    = MaxRules * (MaxGroups + 1)
 )
 
 type Principal struct {
@@ -74,17 +76,24 @@ type GroupPolicy struct {
 }
 
 func EvaluateAccount(userRules []AuthorizationRule, groups []GroupPolicy, context AuthorizationContext) (AuthorizationResult, error) {
+	if len(groups) > MaxGroups {
+		return AuthorizationResult{}, fmt.Errorf("account group count exceeds limit")
+	}
 	rules := append([]AuthorizationRule{}, userRules...)
 	context.Principal.Groups = make([]string, 0, len(groups))
 	for _, group := range groups {
 		context.Principal.Groups = append(context.Principal.Groups, group.Name)
 		rules = append(rules, group.Rules...)
 	}
-	return Evaluate(rules, context)
+	return evaluate(rules, context, MaxAccountRules)
 }
 
 func Evaluate(rules []AuthorizationRule, context AuthorizationContext) (AuthorizationResult, error) {
-	if len(rules) > MaxRules {
+	return evaluate(rules, context, MaxRules)
+}
+
+func evaluate(rules []AuthorizationRule, context AuthorizationContext, maxRules int) (AuthorizationResult, error) {
+	if len(rules) > maxRules {
 		return AuthorizationResult{}, fmt.Errorf("authorization rule count exceeds limit")
 	}
 	vars := authorizationVariables(context)
@@ -295,20 +304,11 @@ func UserAuthorizationRules(ctx context.Context, userID int64) ([]AuthorizationR
 }
 
 func GroupAuthorizationRules(ctx context.Context, groupID int64) ([]AuthorizationRule, error) {
-	rows, err := model.Query[models.GroupAuthorizationRule]().
-		WhereEq("group_id", groupID).OrderBy("position").OrderBy("id").Get(ctx)
+	rules, err := GroupAuthorizationRulesForGroups(ctx, []int64{groupID})
 	if err != nil {
 		return nil, err
 	}
-	rules := make([]AuthorizationRule, 0, len(rows))
-	for _, row := range rows {
-		var actions []string
-		if err := json.Unmarshal([]byte(row.Actions), &actions); err != nil {
-			return nil, err
-		}
-		rules = append(rules, AuthorizationRule{Expression: row.Expression, Actions: actions})
-	}
-	return rules, nil
+	return rules[groupID], nil
 }
 
 func AccountAuthorizationPolicy(ctx context.Context, userID int64) ([]AuthorizationRule, []GroupPolicy, []string, error) {
@@ -321,19 +321,51 @@ func AccountAuthorizationPolicy(ctx context.Context, userID int64) ([]Authorizat
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	groupIDs := make([]int64, len(memberships))
+	for i, membership := range memberships {
+		groupIDs[i] = membership.GroupID
+	}
+	groupRows, err := model.Query[models.Group]().WhereIn("id", groupIDs).Get(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	groupByID := make(map[int64]models.Group, len(groupRows))
+	for _, group := range groupRows {
+		groupByID[group.ID] = group
+	}
+	rulesByGroup, err := GroupAuthorizationRulesForGroups(ctx, groupIDs)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	groups := make([]GroupPolicy, 0, len(memberships))
 	names := make([]string, 0, len(memberships))
 	for _, membership := range memberships {
-		group, err := model.Find[models.Group](ctx, membership.GroupID)
-		if err != nil {
-			return nil, nil, nil, err
+		group, ok := groupByID[membership.GroupID]
+		if !ok {
+			return nil, nil, nil, fmt.Errorf("membership references missing group %d", membership.GroupID)
 		}
-		rules, err := GroupAuthorizationRules(ctx, group.ID)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		groups = append(groups, GroupPolicy{Name: group.Name, Rules: rules})
+		groups = append(groups, GroupPolicy{Name: group.Name, Rules: rulesByGroup[group.ID]})
 		names = append(names, group.Name)
 	}
 	return userRules, groups, names, nil
+}
+
+func GroupAuthorizationRulesForGroups(ctx context.Context, groupIDs []int64) (map[int64][]AuthorizationRule, error) {
+	result := make(map[int64][]AuthorizationRule, len(groupIDs))
+	for _, groupID := range groupIDs {
+		result[groupID] = []AuthorizationRule{}
+	}
+	rows, err := model.Query[models.GroupAuthorizationRule]().
+		WhereIn("group_id", groupIDs).OrderBy("group_id").OrderBy("position").OrderBy("id").Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		var actions []string
+		if err := json.Unmarshal([]byte(row.Actions), &actions); err != nil {
+			return nil, err
+		}
+		result[row.GroupID] = append(result[row.GroupID], AuthorizationRule{Expression: row.Expression, Actions: actions})
+	}
+	return result, nil
 }

@@ -25,6 +25,14 @@
     let preview = $state<Preview | null>(null);
     let previewError = $state('');
     let previewing = $state(false);
+    let previewRequestId = 0;
+
+    function invalidatePreview() {
+        previewRequestId += 1;
+        preview = null;
+        previewError = '';
+        previewing = false;
+    }
 
     function rulesFor(group: Group): Rule[] {
         return ruleDrafts[group.id] ?? group.rules;
@@ -41,6 +49,7 @@
     function openGroup(group: Group) {
         if (activeGroupId === group.id) {
             activeGroupId = null;
+            invalidatePreview();
             return;
         }
         if (!(group.id in ruleDrafts)) {
@@ -48,7 +57,7 @@
         }
         if (!(group.id in nameDrafts)) nameDrafts[group.id] = group.name;
         activeGroupId = group.id;
-        preview = null;
+        invalidatePreview();
         nameForm.clearErrors();
         ruleForm.clearErrors();
     }
@@ -70,6 +79,7 @@
         nameForm.put(`/groups/${group.id}`, {
             onSuccess: () => {
                 delete nameDrafts[group.id];
+                invalidatePreview();
             }
         });
     }
@@ -79,6 +89,7 @@
         ruleForm.put(`/groups/${group.id}/authorization-rules`, {
             onSuccess: () => {
                 delete ruleDrafts[group.id];
+                invalidatePreview();
             }
         });
     }
@@ -89,6 +100,7 @@
         membershipForm.put(`/users/${user.id}/groups`, {
             onSuccess: () => {
                 delete membershipDrafts[user.id];
+                invalidatePreview();
             }
         });
     }
@@ -96,39 +108,48 @@
     function moveRule(group: Group, index: number, offset: number) {
         const rules = editableRules(group);
         const next = index + offset;
-        if (next >= 0 && next < rules.length) [rules[index], rules[next]] = [rules[next], rules[index]];
+        if (next >= 0 && next < rules.length) {
+            [rules[index], rules[next]] = [rules[next], rules[index]];
+            invalidatePreview();
+        }
     }
 
     function addMembership(user: User) {
         const id = Number(membershipChoices[user.id]);
         const selected = editableMemberships(user);
         if (Number.isInteger(id) && id > 0 && !selected.includes(id)) selected.push(id);
+        invalidatePreview();
         membershipChoices[user.id] = '';
     }
 
     function moveMembership(user: User, index: number, offset: number) {
         const selected = editableMemberships(user);
         const next = index + offset;
-        if (next >= 0 && next < selected.length) [selected[index], selected[next]] = [selected[next], selected[index]];
+        if (next >= 0 && next < selected.length) {
+            [selected[index], selected[next]] = [selected[next], selected[index]];
+            invalidatePreview();
+        }
     }
 
     function removeMembership(user: User, index: number) {
         editableMemberships(user).splice(index, 1);
+        invalidatePreview();
     }
 
     async function runPreview(group: Group) {
         const userId = previewUserId ?? users[0]?.id;
         if (userId === undefined) return;
+        invalidatePreview();
+        const requestId = previewRequestId;
+        const rules = editableRules(group).map((rule) => ({ expression: rule.expression, actions: [...rule.actions] }));
         previewing = true;
-        preview = null;
-        previewError = '';
         try {
             const response = await fetch(`/groups/${group.id}/authorization-rules/preview`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 body: JSON.stringify({
                     user_id: userId,
-                    rules: editableRules(group),
+                    rules,
                     resource_type: resourceType,
                     resource_name: resourceName,
                     credential_kind: 'pat'
@@ -136,11 +157,11 @@
             });
             const result: unknown = await response.json();
             if (!response.ok) throw new Error('Check the rule expressions and try again.');
-            preview = result as Preview;
+            if (requestId === previewRequestId) preview = result as Preview;
         } catch (error) {
-            previewError = error instanceof Error ? error.message : 'Preview is unavailable.';
+            if (requestId === previewRequestId) previewError = error instanceof Error ? error.message : 'Preview is unavailable.';
         } finally {
-            previewing = false;
+            if (requestId === previewRequestId) previewing = false;
         }
     }
 </script>
@@ -157,7 +178,7 @@
 
         <section class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="create-heading">
             <h2 id="create-heading" class="text-lg font-semibold">Add a group</h2>
-            <form class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end" onsubmit={(event) => { event.preventDefault(); createForm.post('/groups'); }}>
+            <form class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end" onsubmit={(event) => { event.preventDefault(); createForm.post('/groups', { onSuccess: invalidatePreview }); }}>
                 <label class="flex-1 text-sm font-medium">Group name
                     <input bind:value={createForm.name} name="name" required minlength="2" maxlength="255" class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-normal" />
                     {#if createForm.errors.name}<span role="alert" class="mt-1 block text-sm text-red-700">{createForm.errors.name}</span>{/if}
@@ -181,25 +202,25 @@
                             <span class="font-semibold">{group.name}</span>
                             <span class="ml-2 text-sm text-slate-500">{group.rules.length} {group.rules.length === 1 ? 'saved rule' : 'saved rules'}</span>
                         </button>
-                        <button type="button" onclick={() => { if (confirm(`Delete the group “${group.name}”?`)) deleteForm.delete(`/groups/${group.id}`, { onSuccess: () => { delete nameDrafts[group.id]; delete ruleDrafts[group.id]; membershipDrafts = {}; if (activeGroupId === group.id) activeGroupId = null; preview = null; } }); }} class="rounded-md border border-red-200 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50">Delete group</button>
+                        <button type="button" onclick={() => { if (confirm(`Delete the group “${group.name}”?`)) deleteForm.delete(`/groups/${group.id}`, { onSuccess: () => { delete nameDrafts[group.id]; delete ruleDrafts[group.id]; membershipDrafts = {}; if (activeGroupId === group.id) activeGroupId = null; invalidatePreview(); } }); }} class="rounded-md border border-red-200 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50">Delete group</button>
                     </div>
                     {#if editing}
                         <div class="space-y-7 p-5">
                             <form class="flex flex-col gap-3 sm:flex-row sm:items-end" onsubmit={(event) => { event.preventDefault(); saveName(group); }}>
                                 <label class="flex-1 text-sm font-medium">Group name
-                                    <input value={draftName} oninput={(event) => { nameDrafts[group.id] = event.currentTarget.value; }} required minlength="2" maxlength="255" class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-normal" />
+                                    <input value={draftName} oninput={(event) => { nameDrafts[group.id] = event.currentTarget.value; invalidatePreview(); }} required minlength="2" maxlength="255" class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-normal" />
                                     {#if nameForm.errors.name}<span role="alert" class="mt-1 block text-sm text-red-700">{nameForm.errors.name}</span>{/if}
                                 </label>
                                 <button disabled={nameForm.processing} class="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium disabled:opacity-60">{nameForm.processing ? 'Saving…' : 'Save name'}</button>
                             </form>
 
                             <section class="space-y-4" aria-label={`Authorization rules for ${group.name}`}>
-                                <div class="flex items-end justify-between gap-4"><div><h3 class="font-semibold">Ordered rules</h3><p class="text-sm text-slate-600">The first matching rule supplies the grant. An empty action list denies access.</p></div><button type="button" onclick={() => editableRules(group).push({ expression: '', actions: [] })} class="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium">Add rule</button></div>
+                                <div class="flex items-end justify-between gap-4"><div><h3 class="font-semibold">Ordered rules</h3><p class="text-sm text-slate-600">The first matching rule supplies the grant. An empty action list denies access.</p></div><button type="button" onclick={() => { editableRules(group).push({ expression: '', actions: [] }); invalidatePreview(); }} class="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium">Add rule</button></div>
                                 {#each draftRules as rule, index (rule)}
                                     <div class="rounded-lg border border-slate-200 p-4">
-                                        <div class="mb-3 flex items-center justify-between gap-3"><h4 class="font-medium">Priority {index + 1}</h4><div class="flex gap-2"><button type="button" aria-label={`Move rule ${index + 1} up`} disabled={index === 0} onclick={() => moveRule(group, index, -1)} class="rounded border px-3 py-1 disabled:opacity-40">↑</button><button type="button" aria-label={`Move rule ${index + 1} down`} disabled={index === draftRules.length - 1} onclick={() => moveRule(group, index, 1)} class="rounded border px-3 py-1 disabled:opacity-40">↓</button><button type="button" aria-label={`Remove rule ${index + 1}`} onclick={() => editableRules(group).splice(index, 1)} class="rounded border border-red-200 px-3 py-1 text-sm text-red-700">Remove</button></div></div>
-                                        <label class="block text-sm font-medium">CEL expression<textarea bind:value={rule.expression} maxlength="4096" rows="3" class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm font-normal" placeholder='resource_type == "repository" &amp;&amp; glob("library/**", resource_name)'></textarea></label>
-                                        <label class="mt-4 block text-sm font-medium">Actions <span class="font-normal text-slate-500">(one per line; leave empty to deny)</span><textarea value={rule.actions.join('\n')} oninput={(event) => { rule.actions = event.currentTarget.value.split('\n').map((action) => action.trim()).filter(Boolean); }} rows="2" class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm font-normal" placeholder="pull&#10;push"></textarea></label>
+                                        <div class="mb-3 flex items-center justify-between gap-3"><h4 class="font-medium">Priority {index + 1}</h4><div class="flex gap-2"><button type="button" aria-label={`Move rule ${index + 1} up`} disabled={index === 0} onclick={() => moveRule(group, index, -1)} class="rounded border px-3 py-1 disabled:opacity-40">↑</button><button type="button" aria-label={`Move rule ${index + 1} down`} disabled={index === draftRules.length - 1} onclick={() => moveRule(group, index, 1)} class="rounded border px-3 py-1 disabled:opacity-40">↓</button><button type="button" aria-label={`Remove rule ${index + 1}`} onclick={() => { editableRules(group).splice(index, 1); invalidatePreview(); }} class="rounded border border-red-200 px-3 py-1 text-sm text-red-700">Remove</button></div></div>
+                                        <label class="block text-sm font-medium">CEL expression<textarea bind:value={rule.expression} oninput={invalidatePreview} maxlength="4096" rows="3" class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm font-normal" placeholder='resource_type == "repository" &amp;&amp; glob("library/**", resource_name)'></textarea></label>
+                                        <label class="mt-4 block text-sm font-medium">Actions <span class="font-normal text-slate-500">(one per line; leave empty to deny)</span><textarea value={rule.actions.join('\n')} oninput={(event) => { rule.actions = event.currentTarget.value.split('\n').map((action) => action.trim()).filter(Boolean); invalidatePreview(); }} rows="2" class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm font-normal" placeholder="pull&#10;push"></textarea></label>
                                     </div>
                                 {:else}
                                     <div class="rounded-lg border border-dashed border-slate-300 p-6 text-center text-sm text-slate-600">No rules. This group grants no access unless a rule is added.</div>
@@ -212,9 +233,9 @@
                                 <h3 id={`preview-${group.id}`} class="font-semibold">Draft rule preview</h3>
                                 <p class="mt-1 text-sm text-slate-600">Test this group’s draft rule with an account and resource. This shows account/group policy evaluation only—not PAT restrictions or a promise that a token can perform the action.</p>
                                 <div class="mt-4 grid gap-4 md:grid-cols-3">
-                                    <label class="text-sm font-medium">Account<select value={previewUserId ?? users[0]?.id ?? ''} onchange={(event) => { previewUserId = Number(event.currentTarget.value); }} class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2">{#each users as user (user.id)}<option value={user.id}>{user.name} ({user.email})</option>{/each}</select></label>
-                                    <label class="text-sm font-medium">Resource type<input bind:value={resourceType} class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2" /></label>
-                                    <label class="text-sm font-medium">Resource name<input bind:value={resourceName} class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2" /></label>
+                                    <label class="text-sm font-medium">Account<select value={previewUserId ?? users[0]?.id ?? ''} onchange={(event) => { previewUserId = Number(event.currentTarget.value); invalidatePreview(); }} class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2">{#each users as user (user.id)}<option value={user.id}>{user.name} ({user.email})</option>{/each}</select></label>
+                                    <label class="text-sm font-medium">Resource type<input bind:value={resourceType} oninput={invalidatePreview} class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2" /></label>
+                                    <label class="text-sm font-medium">Resource name<input bind:value={resourceName} oninput={invalidatePreview} class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2" /></label>
                                 </div>
                                 <button type="button" onclick={() => runPreview(group)} disabled={previewing || users.length === 0} class="mt-4 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium disabled:opacity-60">{previewing ? 'Checking…' : 'Run preview'}</button>
                                 {#if previewError}<p role="alert" class="mt-3 text-sm text-red-700">{previewError}</p>{/if}
