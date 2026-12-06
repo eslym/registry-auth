@@ -27,6 +27,9 @@ func Store(r *web.Request) *web.Response {
 	if errors.Is(err, actions.ErrUserAlreadyEnrolled) {
 		return web.Invalid("general", "This account has already enrolled.")
 	}
+	if errors.Is(err, actions.ErrUserDisabled) {
+		return web.Invalid("general", "Disabled accounts cannot receive enrollment invitations.")
+	}
 	if err != nil {
 		return web.Fail(err)
 	}

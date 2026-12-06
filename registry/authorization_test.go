@@ -1,6 +1,9 @@
 package registry
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestAuthorizationUsesFirstMatchingRuleAndAllowsExplicitEmptyGrant(t *testing.T) {
 	rules := []AuthorizationRule{
@@ -45,6 +48,10 @@ func TestAuthorizationBoundsExpressionAndEvaluationCost(t *testing.T) {
 	context := AuthorizationContext{}
 	if _, err := Evaluate([]AuthorizationRule{{Expression: string(make([]byte, MaxExpressionBytes+1))}}, context); err == nil {
 		t.Fatal("expected oversized expression rejection")
+	}
+	deeplyNested := strings.Repeat("(", MaxExpressionDepth+1) + "true" + strings.Repeat(")", MaxExpressionDepth+1)
+	if err := ValidateExpression(deeplyNested); err == nil {
+		t.Fatal("expected deeply nested expression rejection")
 	}
 	if _, err := Evaluate([]AuthorizationRule{{Expression: `1 == 1`, Actions: []string{"pull"}}}, context); err != nil {
 		t.Fatalf("boolean expression should compile and evaluate: %v", err)

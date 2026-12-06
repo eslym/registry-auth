@@ -90,11 +90,15 @@ type UpdateUser struct {
 	Disabled      bool   `json:"disabled"`
 }
 
-func (f *UpdateUser) Rules() validation.Rules {
+func (f *UpdateUser) Rules(r *web.Request) (validation.Rules, error) {
+	target, err := model.FromRoute[models.User](r, "user")
+	if err != nil {
+		return validation.Rules{}, err
+	}
 	return validation.For(f,
 		rule.Field(&f.Name, rule.Required, rule.Max(120)),
-		rule.Field(&f.Email, rule.Required, rule.Email, rule.Max(254)),
-	)
+		rule.Field(&f.Email, rule.Required, rule.Email, rule.Max(254), model.Unique[models.User]().Ignore(target)),
+	), nil
 }
 
 func Update(r *web.Request) *web.Response {
@@ -109,13 +113,6 @@ func Update(r *web.Request) *web.Response {
 	form, err := r.Validate[UpdateUser]()
 	if err != nil {
 		return web.Fail(err)
-	}
-	conflict, err := model.Query[models.User]().WhereEq("email", form.Email).Where("id", "!=", target.ID).Count(r)
-	if err != nil {
-		return web.Fail(err)
-	}
-	if conflict > 0 {
-		return web.Invalid("email", "That email address is already in use.")
 	}
 	err = actions.UpdateUser(r, actor, &target, actions.UserDetails{
 		Name: form.Name, Email: form.Email, Administrator: form.Administrator, Disabled: form.Disabled,

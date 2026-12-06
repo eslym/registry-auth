@@ -57,12 +57,21 @@ func TestOnlyAdministratorsCanEditAuthorizationRulesAndInvalidRulesStayInactive(
 
 	client.ActingAs(&ordinary).Get(path).AssertForbidden()
 	client.ActingAs(&ordinary).PutJSON(path, map[string]any{"rules": []map[string]any{}}).AssertForbidden()
+	client.ActingAs(&ordinary).PostJSON(path+"/preview", map[string]any{
+		"rules":           []map[string]any{},
+		"resource_type":   "repository",
+		"resource_name":   "team/app",
+		"credential_kind": "pat",
+	}).AssertForbidden()
 
 	client.ActingAs(&admin).PutJSON(path, map[string]any{
 		"rules": []map[string]any{{"expression": `principal_password == "secret"`, "actions": []string{"pull"}}},
 	}).AssertUnprocessable().AssertInvalid("rules")
 	client.AssertDatabaseCount("user_authorization_rules", 0)
-	client.AssertDatabaseCount("security_audit_events", 0)
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor": fmt.Sprint(admin.ID), "target": fmt.Sprint(user.ID),
+		"event": "authorization_rules.updated", "outcome": "rejected",
+	})
 }
 
 func TestAuthorizationRulePreviewDeniesRuntimeEvaluationErrors(t *testing.T) {

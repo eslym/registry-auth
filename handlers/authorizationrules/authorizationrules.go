@@ -2,9 +2,11 @@ package authorizationrules
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/db"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
@@ -82,9 +84,39 @@ func Update(r *web.Request) *web.Response {
 	}
 	input, err := r.Validate[UpdateInput]()
 	if err != nil {
+		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(actor.ID), fmt.Sprint(user.ID), "authorization_rules.updated", "rejected"); auditErr != nil {
+			return web.Fail(auditErr)
+		}
 		return web.Fail(err)
 	}
-	if err := actions.ReplaceUserAuthorizationRules(r, actor, &user, input.AuthorizationRules); err != nil {
+	err = db.Transaction(r, func(ctx context.Context) error {
+		existing, err := model.Query[models.UserAuthorizationRule]().WhereEq("user_id", user.ID).Get(ctx)
+		if err != nil {
+			return fmt.Errorf("read existing authorization rules: %w", err)
+		}
+		for i := range existing {
+			if err := model.Delete(ctx, &existing[i]); err != nil {
+				return fmt.Errorf("replace authorization rules: %w", err)
+			}
+		}
+		for i, rule := range input.AuthorizationRules {
+			encodedActions, err := json.Marshal(rule.Actions)
+			if err != nil {
+				return fmt.Errorf("encode authorization actions: %w", err)
+			}
+			row := models.UserAuthorizationRule{
+				UserID: user.ID, Position: i, Expression: rule.Expression, Actions: string(encodedActions),
+			}
+			if err := model.Create(ctx, &row); err != nil {
+				return fmt.Errorf("save authorization rule: %w", err)
+			}
+		}
+		return actions.AuditAuthentication(ctx, fmt.Sprint(actor.ID), fmt.Sprint(user.ID), "authorization_rules.updated", "success")
+	})
+	if err != nil {
+		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(actor.ID), fmt.Sprint(user.ID), "authorization_rules.updated", "rejected"); auditErr != nil {
+			return web.Fail(fmt.Errorf("%w; record rejected policy audit: %v", err, auditErr))
+		}
 		return web.Fail(err)
 	}
 	return web.Redirect(fmt.Sprintf("/users/%d/authorization-rules", user.ID))

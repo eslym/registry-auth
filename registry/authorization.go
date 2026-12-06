@@ -15,6 +15,7 @@ import (
 
 const (
 	MaxExpressionBytes = 4096
+	MaxExpressionDepth = 64
 	MaxEvaluationCost  = 10
 	MaxRules           = 64
 )
@@ -56,28 +57,14 @@ func Evaluate(rules []AuthorizationRule, context AuthorizationContext) (Authoriz
 	if len(rules) > MaxRules {
 		return AuthorizationResult{}, fmt.Errorf("authorization rule count exceeds limit")
 	}
-	env, err := authorizationEnvironment()
-	if err != nil {
-		return AuthorizationResult{}, err
-	}
 	vars := authorizationVariables(context)
 	for i, rule := range rules {
-		if len(rule.Expression) == 0 || len(rule.Expression) > MaxExpressionBytes {
-			return AuthorizationResult{}, fmt.Errorf("authorization expression at position %d exceeds size limits", i+1)
-		}
 		if err := validateActions(rule.Actions); err != nil {
 			return AuthorizationResult{}, fmt.Errorf("authorization rule at position %d: %w", i+1, err)
 		}
-		ast, issues := env.Compile(rule.Expression)
-		if issues != nil && issues.Err() != nil {
-			return AuthorizationResult{}, fmt.Errorf("authorization expression at position %d is invalid: %w", i+1, issues.Err())
-		}
-		if !ast.OutputType().IsExactType(cel.BoolType) {
-			return AuthorizationResult{}, fmt.Errorf("authorization expression at position %d must return bool", i+1)
-		}
-		program, err := env.Program(ast, cel.CostLimit(MaxEvaluationCost))
+		program, err := compileAuthorizationExpression(rule.Expression)
 		if err != nil {
-			return AuthorizationResult{}, fmt.Errorf("prepare authorization expression: %w", err)
+			return AuthorizationResult{}, fmt.Errorf("authorization expression at position %d: %w", i+1, err)
 		}
 		value, _, err := program.Eval(vars)
 		if err != nil {
@@ -122,22 +109,30 @@ func validateActions(actions []string) error {
 }
 
 func ValidateExpression(expression string) error {
+	_, err := compileAuthorizationExpression(expression)
+	return err
+}
+
+func compileAuthorizationExpression(expression string) (cel.Program, error) {
 	if len(expression) == 0 || len(expression) > MaxExpressionBytes {
-		return fmt.Errorf("authorization expression exceeds size limits")
+		return nil, fmt.Errorf("authorization expression exceeds size limits")
 	}
 	env, err := authorizationEnvironment()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ast, issues := env.Compile(expression)
 	if issues != nil && issues.Err() != nil {
-		return fmt.Errorf("authorization expression is invalid: %w", issues.Err())
+		return nil, fmt.Errorf("authorization expression is invalid: %w", issues.Err())
 	}
 	if !ast.OutputType().IsExactType(cel.BoolType) {
-		return fmt.Errorf("authorization expression must return bool")
+		return nil, fmt.Errorf("authorization expression must return bool")
 	}
-	_, err = env.Program(ast, cel.CostLimit(MaxEvaluationCost))
-	return err
+	program, err := env.Program(ast, cel.CostLimit(MaxEvaluationCost))
+	if err != nil {
+		return nil, fmt.Errorf("prepare authorization expression: %w", err)
+	}
+	return program, nil
 }
 
 func authorizationEnvironment() (*cel.Env, error) {
@@ -149,6 +144,8 @@ func authorizationEnvironment() (*cel.Env, error) {
 		cel.Variable("resource_type", cel.StringType),
 		cel.Variable("resource_name", cel.StringType),
 		cel.Variable("credential_kind", cel.StringType),
+		cel.ParserExpressionSizeLimit(MaxExpressionBytes),
+		cel.ParserRecursionLimit(MaxExpressionDepth),
 	)
 }
 

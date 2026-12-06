@@ -127,6 +127,12 @@ try {
             inputs.findIndex((input) => (input as HTMLInputElement).value === 'ordinary@example.test'),
         );
     assert.notEqual(ordinaryRowIndex, -1, 'newly provisioned user appears in the administration list');
+    const ordinaryRulesHref = await page
+        .locator('tbody tr')
+        .nth(ordinaryRowIndex)
+        .getByRole('link', { name: 'Authorization rules' })
+        .getAttribute('href');
+    assert.ok(ordinaryRulesHref, "ordinary user's rule editor route");
     const adminRulesLink = page.locator('tbody tr').first().getByRole('link', { name: 'Authorization rules' });
     const adminRulesHref = await adminRulesLink.getAttribute('href');
     assert.ok(adminRulesHref, 'administrator rule editor link');
@@ -176,6 +182,26 @@ try {
     await ordinaryPage.waitForURL('**/dashboard');
     const deniedAdminPage = await ordinaryPage.goto(`${origin}/users`);
     assert.equal(deniedAdminPage?.status(), 403, 'ordinary users cannot view account administration');
+    const deniedRuleEditor = await ordinaryPage.goto(ordinaryRulesHref);
+    assert.equal(deniedRuleEditor?.status(), 403, 'ordinary users cannot open another account rule editor');
+    const deniedRulePreview = await ordinaryPage.evaluate(async (path) => {
+        const response = await fetch(`${path}/preview`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+            },
+            body: JSON.stringify({
+                rules: [],
+                resource_type: 'repository',
+                resource_name: 'library/example',
+                credential_kind: 'pat',
+            }),
+        });
+        return response.status;
+    }, ordinaryRulesHref);
+    assert.equal(deniedRulePreview, 403, 'ordinary users cannot preview account authorization rules');
 
     await waitForContinue('DELETE_USER_READY');
     page.once('dialog', (dialog) => dialog.accept());

@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"net/mail"
 	"strings"
 	"time"
 
@@ -16,14 +15,35 @@ import (
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 
 	"app/models"
 	"app/registry"
 )
 
+type administratorDetails struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+func (f *administratorDetails) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Name, rule.Required, rule.Max(120)),
+		rule.Field(&f.Email, rule.Required, rule.Email, rule.Max(254)),
+	)
+}
+
 func BootstrapAdministrator(ctx context.Context, origin, name, email string, lifetime time.Duration) (string, error) {
-	address, err := mail.ParseAddress(email)
-	if err != nil || address.Address != email || len(email) > 254 || strings.TrimSpace(name) == "" || len(name) > 120 {
+	details := administratorDetails{
+		Name:  strings.TrimSpace(name),
+		Email: strings.ToLower(strings.TrimSpace(email)),
+	}
+	failed, err := validation.Validate(ctx, &details)
+	if err != nil {
+		return "", err
+	}
+	if len(failed) > 0 {
 		return "", errors.New("provide a valid email address and administrator name")
 	}
 	if err := registry.ValidatePublicOrigin(origin); err != nil {

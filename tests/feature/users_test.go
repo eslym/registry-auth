@@ -81,8 +81,8 @@ func TestConcurrentAdministrationCannotRemoveEveryEnabledAdministrator(t *testin
 			close(start)
 			requests.Wait()
 
-			enabledAdministrators, err := db.SelectOne[int64](client.Context(),
-				"SELECT COUNT(*) FROM users WHERE administrator = ? AND disabled = ?", true, false)
+			enabledAdministrators, err := model.Query[models.User]().
+				WhereEq("administrator", true).WhereEq("disabled", false).Count(client.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -154,6 +154,21 @@ func TestEnrollmentInvitationsAreOneTimeAndRotateUnusedLinks(t *testing.T) {
 	client.AssertDatabaseCount("security_audit_events", 2)
 	client.AssertDatabaseHas("security_audit_events", db.Values{
 		"actor": admin.Email, "target": user.Email, "event": "invitation.issued", "outcome": "success",
+	})
+}
+
+func TestDisabledUsersCannotReceiveEnrollmentInvitations(t *testing.T) {
+	client := tests.New(t)
+	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	user := client.Create(factories.User, func(user *models.User) { user.Disabled = true })
+
+	client.ActingAs(&admin).From("/users").
+		Post("/users/"+strconv.FormatInt(user.ID, 10)+"/invitations", url.Values{}).
+		AssertRedirectBackWithErrors("general")
+
+	client.AssertDatabaseCount("enrollment_invitations", 0)
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor": admin.Email, "target": user.Email, "event": "invitation.issued", "outcome": "rejected_disabled_account",
 	})
 }
 
