@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/authorizationrules"
 	"app/handlers/dashboard"
 	"app/handlers/enrollmentinvitations"
 	"app/handlers/enrollmentrequests"
@@ -38,6 +39,9 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Put("/users/{user}", users.Update)
 		route.Delete("/users/{user}", users.Destroy)
 		route.Post("/users/{user}/invitations", enrollmentinvitations.Store)
+		route.Get("/users/{user}/authorization-rules", authorizationrules.Edit)
+		route.Put("/users/{user}/authorization-rules", authorizationrules.Update)
+		route.Post("/users/{user}/authorization-rules/preview", authorizationrules.Preview)
 	})
 
 	route.Fallback(func(*web.Request) *web.Response {

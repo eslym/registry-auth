@@ -57,7 +57,7 @@ func issueToken(ctx context.Context, parentID, password string, requested []Scop
 	if parent.RevokedAt != nil || now.Unix() >= parent.ExpiresAt {
 		return TokenResponse{}, ErrInvalidPAT
 	}
-	_, err = model.Query[models.User]().WhereEq("email", parent.Subject).WhereEq("disabled", false).First(ctx)
+	user, err := model.Query[models.User]().WhereEq("email", parent.Subject).WhereEq("disabled", false).First(ctx)
 	if db.IsNotFound(err) {
 		return TokenResponse{}, ErrInvalidPAT
 	}
@@ -69,6 +69,14 @@ func issueToken(ctx context.Context, parentID, password string, requested []Scop
 		return TokenResponse{}, fmt.Errorf("parse parent scope ceiling: %w", err)
 	}
 	granted := intersectScopes(requested, available)
+	rules, err := UserAuthorizationRules(ctx, user.ID)
+	if err != nil {
+		return TokenResponse{}, fmt.Errorf("read user authorization rules: %w", err)
+	}
+	granted, err = filterScopesByAuthorization(granted, rules, user, "pat")
+	if err != nil {
+		return TokenResponse{}, fmt.Errorf("evaluate user authorization rules: %w", err)
+	}
 	if len(requested) > 0 && len(granted) == 0 {
 		return TokenResponse{}, ErrInsufficientScope
 	}
@@ -89,4 +97,31 @@ func issueToken(ctx context.Context, parentID, password string, requested []Scop
 	}
 	response := TokenResponse{Token: token, AccessToken: token, ExpiresIn: int(tokenExpiry.Sub(now).Seconds()), IssuedAt: now.UTC().Format(time.RFC3339), Scope: scope, Access: granted}
 	return response, nil
+}
+
+func filterScopesByAuthorization(scopes []Scope, rules []AuthorizationRule, user models.User, credentialKind string) ([]Scope, error) {
+	granted := make([]Scope, 0, len(scopes))
+	for _, scope := range scopes {
+		result, err := Evaluate(rules, AuthorizationContext{
+			Principal:  Principal{ID: fmt.Sprint(user.ID), Name: user.Name, Email: user.Email, Groups: []string{}},
+			Resource:   Resource{Type: scope.Type, Name: scope.Name},
+			Credential: Credential{Kind: credentialKind},
+		})
+		if err != nil {
+			return nil, err
+		}
+		if !result.Matched {
+			continue
+		}
+		var actions []string
+		for _, action := range scope.Actions {
+			if containsAction(result.Actions, action) {
+				actions = append(actions, action)
+			}
+		}
+		if len(actions) > 0 {
+			granted = append(granted, Scope{Type: scope.Type, Name: scope.Name, Actions: actions})
+		}
+	}
+	return granted, nil
 }

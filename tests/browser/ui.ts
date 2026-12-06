@@ -106,6 +106,7 @@ try {
     await createForm.getByRole('button', { name: 'Create user' }).click();
     const invitationField = page.getByRole('textbox', { name: 'One-time invitation URL' });
     await invitationField.waitFor();
+    const ordinaryInvitation = await invitationField.inputValue();
     try {
         await page.waitForFunction(
             () =>
@@ -126,7 +127,39 @@ try {
             inputs.findIndex((input) => (input as HTMLInputElement).value === 'ordinary@example.test'),
         );
     assert.notEqual(ordinaryRowIndex, -1, 'newly provisioned user appears in the administration list');
-    const ordinaryInvitation = await invitationField.inputValue();
+    const adminRulesLink = page.locator('tbody tr').first().getByRole('link', { name: 'Authorization rules' });
+    const adminRulesHref = await adminRulesLink.getAttribute('href');
+    assert.ok(adminRulesHref, 'administrator rule editor link');
+    await adminRulesLink.click();
+    await page.getByRole('heading', { name: 'Authorization rules' }).waitFor();
+    await page.getByRole('button', { name: 'Add rule' }).click();
+    await page.getByRole('button', { name: 'Add rule' }).click();
+    const ruleCards = page.locator('article');
+    await ruleCards.nth(0).locator('textarea').nth(0).fill('resource_name == "private/repo"');
+    await ruleCards.nth(1).locator('textarea').nth(0).fill('resource_type == "repository"');
+    await ruleCards.nth(1).locator('textarea').nth(1).fill('pull');
+    const previewResponse = page.waitForResponse((response) =>
+        new URL(response.url()).pathname.endsWith('/authorization-rules/preview'),
+    );
+    await page.getByRole('button', { name: 'Run preview' }).click();
+    const previewResult = await previewResponse;
+    if (!previewResult.ok())
+        throw new Error(`authorization preview returned ${previewResult.status()}: ${await previewResult.text()}`);
+    await page.getByRole('status').filter({ hasText: 'First match: rule 2' }).waitFor();
+    await page.getByLabel('Resource name').fill('private/repo');
+    await page.getByRole('button', { name: 'Run preview' }).click();
+    await page.getByRole('status').filter({ hasText: 'First match: rule 1' }).waitFor();
+    assert.match(await page.getByRole('status').innerText(), /none \(deny\)/);
+    const rulesSaved = page.waitForResponse(
+        (response) =>
+            response.request().method() === 'PUT' && new URL(response.url()).pathname.endsWith('/authorization-rules'),
+    );
+    await page.getByRole('button', { name: 'Save rules' }).click();
+    assert.ok((await rulesSaved).status() < 400, 'ordered authorization rules save');
+    await page.reload();
+    assert.equal(await page.locator('article').count(), 2, 'ordered rules persist after reload');
+    assert.equal(await page.locator('article textarea').nth(0).inputValue(), 'resource_name == "private/repo"');
+    await page.goto(`${origin}/users`);
     const ordinaryPage = await browser.newPage({ ignoreHTTPSErrors: true });
     await ordinaryPage.goto(ordinaryInvitation);
     await ordinaryPage.getByLabel('Password', { exact: true }).fill('ordinary user password');
@@ -168,6 +201,9 @@ try {
             `administrator session did not survive reload at ${page.url()}: ${await page.locator('body').innerText()}`,
         );
     }
+    await page.goto(adminRulesHref);
+    assert.equal(await page.locator('article').count(), 2, 'ordered rules persist across an application restart');
+    await page.goto(`${origin}/dashboard`);
 
     const mismatch = await page.evaluate(async () => {
         const result = await fetch('/dashboard', {

@@ -66,6 +66,7 @@ func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
 	t.Setenv("APP_PUBLIC_ORIGIN", fmt.Sprintf("https://localhost:%d", port))
 	seedPATFixture(t, databasePath, "fixture-pat", "fixture-secret", "fixture-user", "repository:fixture:pull", time.Now().Add(time.Hour))
 	seedPATFixture(t, databasePath, "docker-pat", "docker-secret", "docker-user", "repository:docker-fixture:pull,push", time.Now().Add(time.Hour))
+	seedPATFixture(t, databasePath, "admin-pat", "admin-secret", "admin-user", "repository:admin-fixture:pull", time.Now().Add(time.Hour))
 	caddyfile := fmt.Sprintf(`{
 	admin 127.0.0.1:0
 	persist_config off
@@ -159,6 +160,7 @@ localhost:%d {
 		t.Fatalf("registry access token is not a 256-bit opaque bearer: length=%d", len(tokenResponse.Token))
 	}
 
+	fixtureDB := openRegistryFixture(t, databasePath)
 	requestToken := func(target, authorization string) *http.Response {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodGet, target, nil)
@@ -175,11 +177,67 @@ localhost:%d {
 		return resp
 	}
 	resourceURL := fmt.Sprintf("https://localhost:%d/v2/fixture/manifests/latest", port)
+	adminUser, err := model.Query[models.User]().WhereEq("email", "admin-user").First(fixtureDB.Context(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureUpdate(t, fixtureDB, "users", "email", adminUser.Email, db.Values{"administrator": true})
+	adminTokenRequest, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:%d/api/token?service=registry&scope=repository:admin-fixture:pull", port), nil)
+	adminTokenRequest.SetBasicAuth("admin-pat", "admin-secret")
+	response, err = client.Do(adminTokenRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var adminBearer struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&adminBearer); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || adminBearer.Token == "" {
+		t.Fatalf("administrator's explicit user rule should issue a bounded bearer: status=%d", response.StatusCode)
+	}
+	adminRule := db.Table("user_authorization_rules").WhereEq("user_id", adminUser.ID).WhereEq("position", 0)
+	if _, err := adminRule.Update(fixtureDB.Context(t.Context()), db.Values{"actions": "[]"}); err != nil {
+		t.Fatal(err)
+	}
+	response = requestToken(fmt.Sprintf("https://localhost:%d/v2/admin-fixture/manifests/latest", port), "Bearer "+adminBearer.Token)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("administrator status bypassed a live content-policy denial: status=%d", response.StatusCode)
+	}
+	response.Body.Close()
 	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
 	if response.StatusCode == http.StatusUnauthorized {
 		t.Fatal("granted pull scope was not accepted")
 	}
 	response.Body.Close()
+	fixtureUser, err := model.Query[models.User]().WhereEq("email", "fixture-user").First(fixtureDB.Context(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyUpdate := db.Table("user_authorization_rules").WhereEq("user_id", fixtureUser.ID).WhereEq("position", 0)
+	if _, err := policyUpdate.Update(fixtureDB.Context(t.Context()), db.Values{"actions": "[]"}); err != nil {
+		t.Fatal(err)
+	}
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("live user policy reduction did not revoke existing bearer authority: status=%d", response.StatusCode)
+	}
+	response.Body.Close()
+	deniedIssue, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:%d/api/token?service=registry&scope=repository:fixture:pull", port), nil)
+	deniedIssue.SetBasicAuth("fixture-pat", "fixture-secret")
+	response, err = client.Do(deniedIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("token issuance exceeded current user policy: status=%d", response.StatusCode)
+	}
+	if _, err := policyUpdate.Update(fixtureDB.Context(t.Context()), db.Values{"actions": `["pull"]`}); err != nil {
+		t.Fatal(err)
+	}
 	response = requestToken(fmt.Sprintf("https://localhost:%d/v2/other/manifests/latest", port), "Bearer "+tokenResponse.Token)
 	if response.StatusCode != http.StatusUnauthorized || !strings.Contains(response.Header.Get("WWW-Authenticate"), `error="insufficient_scope"`) {
 		t.Fatalf("resource outside issued scope was not rejected with a client challenge: status=%d header=%q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
@@ -195,7 +253,6 @@ localhost:%d {
 		t.Fatalf("pull-only bearer authorized a push action: status=%d", response.StatusCode)
 	}
 	response.Body.Close()
-	fixtureDB := openRegistryFixture(t, databasePath)
 	fixtureUpdate(t, fixtureDB, "registry_personal_access_tokens", "id", "fixture-pat", db.Values{"scope_ceiling": "repository:fixture:push"})
 	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
 	if response.StatusCode != http.StatusUnauthorized {
@@ -471,13 +528,44 @@ localhost:%d {
 func seedPATFixture(t *testing.T, path, id, secret, subject, scope string, expires time.Time) {
 	t.Helper()
 	database := openRegistryFixture(t, path)
-	if _, err := model.Query[models.User]().WhereEq("email", subject).First(database.Context(t.Context())); db.IsNotFound(err) {
-		user := models.User{Name: subject, Email: subject, Password: "OPAQUE-only:test"}
+	user, err := model.Query[models.User]().WhereEq("email", subject).First(database.Context(t.Context()))
+	if db.IsNotFound(err) {
+		user = models.User{Name: subject, Email: subject, Password: "OPAQUE-only:test"}
 		if err := model.Create(database.Context(t.Context()), &user); err != nil {
 			t.Fatal(err)
 		}
-	} else if err != nil {
+		err = nil
+	}
+	if err != nil {
 		t.Fatal(err)
+	}
+	existingRules, err := model.Query[models.UserAuthorizationRule]().WhereEq("user_id", user.ID).Get(database.Context(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range existingRules {
+		if err := model.Delete(database.Context(t.Context()), &existingRules[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for position, value := range strings.Fields(scope) {
+		parts := strings.Split(value, ":")
+		if len(parts) != 3 {
+			t.Fatalf("invalid fixture scope %q", value)
+		}
+		actionsList := strings.Split(parts[2], ",")
+		actions, err := json.Marshal(actionsList)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rule := models.UserAuthorizationRule{
+			UserID: user.ID, Position: position,
+			Expression: fmt.Sprintf(`resource_type == %q && (resource_name == %q || resource_name == "*")`, parts[0], parts[1]),
+			Actions:    string(actions),
+		}
+		if err := model.Create(database.Context(t.Context()), &rule); err != nil {
+			t.Fatal(err)
+		}
 	}
 	hash := sha256.Sum256([]byte(secret))
 	pat := models.RegistryPersonalAccessToken{ID: id, SecretHash: hash[:], Subject: subject, ExpiresAt: expires.Unix(), ScopeCeiling: scope}

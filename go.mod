@@ -11,10 +11,10 @@ require (
 	github.com/devhammed/caddy-laravel v0.1.1
 	github.com/distribution/distribution/v3 v3.1.2
 	go.laravel.com v0.2.0
+	cel.dev/cel-go v0.32.0
 )
 
 require (
-	cel.dev/cel-go v0.32.0 // indirect
 	cel.dev/expr v0.25.3 // indirect
 	cloud.google.com/go/auth v0.23.3 // indirect
 	cloud.google.com/go/auth/oauth2adapt v0.2.8 // indirect

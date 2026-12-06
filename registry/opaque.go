@@ -61,7 +61,8 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 		Join("users", "users.email", "=", "registry_personal_access_tokens.subject").
 		Select("registry_access_tokens.verifier", "registry_access_tokens.subject", "registry_access_tokens.service", "registry_access_tokens.expires_at",
 			"registry_access_tokens.scope_ceiling", "registry_personal_access_tokens.scope_ceiling as parent_scope_ceiling",
-			"registry_personal_access_tokens.expires_at as parent_expires_at", "registry_personal_access_tokens.revoked_at as parent_revoked_at").
+			"registry_personal_access_tokens.expires_at as parent_expires_at", "registry_personal_access_tokens.revoked_at as parent_revoked_at",
+			"users.id as user_id", "users.name as user_name").
 		WhereEq("registry_access_tokens.verifier", sum[:]).WhereEq("users.disabled", false).Limit(1).Get[models.RegistryAuthorizationRecord](ctx)
 	if err != nil {
 		return fail("authorization database unavailable")
@@ -89,8 +90,29 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 		if !hasScope(issuedScopes, requested) || !hasScope(currentScopes, requested) {
 			return fail("insufficient_scope")
 		}
+		rules, err := UserAuthorizationRules(ctx, record.UserID)
+		if err != nil {
+			return fail("authorization database unavailable")
+		}
+		effective, err := Evaluate(rules, AuthorizationContext{
+			Principal:  Principal{ID: fmt.Sprint(record.UserID), Name: record.UserName, Email: record.Subject, Groups: []string{}},
+			Resource:   Resource{Type: requested.Resource.Type, Name: requested.Resource.Name},
+			Credential: Credential{Kind: "pat"},
+		})
+		if err != nil || !effective.Matched || !containsAction(effective.Actions, requested.Action) {
+			return fail("insufficient_scope")
+		}
 	}
 	return &auth.Grant{User: auth.UserInfo{Name: record.Subject}}, nil
+}
+
+func containsAction(actions []string, action string) bool {
+	for _, allowed := range actions {
+		if allowed == action || allowed == "*" {
+			return true
+		}
+	}
+	return false
 }
 
 func requestedScopes(access []auth.Access) string {
