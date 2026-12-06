@@ -7,11 +7,12 @@ go 1.27
 ignore ./node_modules
 
 require (
+	cel.dev/cel-go v0.32.0
+	github.com/bytemare/opaque v0.18.0
 	github.com/caddyserver/caddy/v2 v2.11.9
 	github.com/devhammed/caddy-laravel v0.1.1
 	github.com/distribution/distribution/v3 v3.1.2
 	go.laravel.com v0.2.0
-	cel.dev/cel-go v0.32.0
 )
 
 require (
@@ -40,7 +41,6 @@ require (
 	github.com/bytemare/hash v0.6.2 // indirect
 	github.com/bytemare/hash2curve v0.5.4 // indirect
 	github.com/bytemare/ksf v0.5.0 // indirect
-	github.com/bytemare/opaque v0.18.0 // indirect
 	github.com/bytemare/secp256k1 v0.3.0 // indirect
 	github.com/caddyserver/certmagic v0.25.6 // indirect
 	github.com/caddyserver/zerossl v0.1.6 // indirect
