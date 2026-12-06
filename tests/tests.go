@@ -7,9 +7,14 @@ import (
 	"go.laravel.com/laraveltest"
 
 	"app/bootstrap"
+	"app/opaqueauth"
 )
 
 func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
+	opaqueKey, err := opaqueauth.CreateSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
 	databasePath := filepath.Join(t.TempDir(), "application.sqlite")
 
 	with = append([]laraveltest.Option{
@@ -17,6 +22,7 @@ func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
 			"APP_ENV":                   "testing",
 			"APP_DEBUG":                 "true",
 			"APP_KEY":                   "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+			"APP_OPAQUE_SERVER_KEY":     opaqueKey,
 			"APP_REGISTRY_STORAGE":      "filesystem",
 			"APP_REGISTRY_STORAGE_PATH": t.TempDir(),
 			"APP_REGISTRY_HTTP_SECRET":  "test-registry-secret-at-least-32-bytes",

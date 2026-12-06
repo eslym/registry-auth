@@ -31,6 +31,7 @@ import (
 	"app/bootstrap"
 	"app/database/migrations"
 	"app/models"
+	"app/opaqueauth"
 )
 
 func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
@@ -43,6 +44,11 @@ func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
 	t.Cleanup(func() { caddy.ConfigAutosavePath = autosavePath })
 	t.Setenv("APP_ENV", "testing")
 	t.Setenv("APP_KEY", "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=")
+	opaqueKey, err := opaqueauth.CreateSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("APP_OPAQUE_SERVER_KEY", opaqueKey)
 	databasePath := t.TempDir() + "/app.sqlite"
 	t.Setenv("DATABASE_URL", "sqlite:"+databasePath)
 	t.Setenv("SESSION_DRIVER", "memory")

@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bytemare/opaque"
-	"go.laravel.com/crypt"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
@@ -19,7 +17,9 @@ import (
 	"go.laravel.com/validation/rule"
 
 	"app/models"
+	"app/opaqueauth"
 	"app/registry"
+	"app/services"
 )
 
 type administratorDetails struct {
@@ -52,38 +52,24 @@ func BootstrapAdministrator(ctx context.Context, origin, name, email string, lif
 	if lifetime <= 0 {
 		return "", errors.New("invitation lifetime must be positive")
 	}
-	conf := opaque.DefaultConfiguration()
-	private, publicKey := conf.KeyGen()
-	publicKeyBytes := publicKey.Encode()
-	material := &opaque.ServerKeyMaterial{
-		PrivateKey:     private,
-		PublicKeyBytes: publicKeyBytes,
-		OPRFGlobalSeed: conf.GenerateOPRFSeed(),
-		Identity:       publicKeyBytes,
-	}
-	encrypted, err := crypt.EncryptString(ctx, base64.RawURLEncoding.EncodeToString(material.Encode()))
-	material.Flush()
-	if err != nil {
-		return "", errors.New("could not protect authentication setup")
+	if _, err := opaqueauth.NewServer(services.From(ctx).OpaqueServerKey); err != nil {
+		return "", err
 	}
 	var invitation string
 	err = db.Transaction(ctx, func(ctx context.Context) error {
-		_, created, err := model.FirstOrCreate[models.BrowserAuthSetup](ctx,
-			db.Values{"id": int64(1)},
-			db.Values{"key_material": encrypted},
-		)
-		if err != nil {
-			return err
-		}
-		if !created {
-			return errors.New("initial administrator enrollment has already been initiated")
-		}
 		user := models.User{
 			Name: details.Name, Email: details.Email,
 			Password: NewOpaqueOnlyPassword(), Administrator: true,
 		}
 		if err := model.Create(ctx, &user); err != nil {
 			return err
+		}
+		administrators, err := model.Query[models.User]().WhereEq("administrator", true).Count(ctx)
+		if err != nil {
+			return err
+		}
+		if administrators != 1 {
+			return errors.New("initial administrator enrollment has already been initiated")
 		}
 		invitation, err = NewEnrollmentInvitation(ctx, user.ID, lifetime)
 		if err != nil {

@@ -266,3 +266,42 @@ func TestBootstrapAdministratorInvitationIsLocalAndOneTime(t *testing.T) {
 		t.Fatalf("bootstrap must refuse a second administrator: %v\n%s", err, output)
 	}
 }
+
+func TestConcurrentAdministratorBootstrapCreatesOnlyOneAdministrator(t *testing.T) {
+	p := newRegistryProcess(t)
+	type result struct {
+		output []byte
+		err    error
+	}
+	results := make(chan result, 2)
+	for _, email := range []string{"first@example.test", "second@example.test"} {
+		go func(email string) {
+			command := exec.CommandContext(t.Context(), p.binary, "laravel", "admin:bootstrap", "--email="+email)
+			command.Env = p.env
+			output, err := command.CombinedOutput()
+			results <- result{output: output, err: err}
+		}(email)
+	}
+
+	succeeded := 0
+	for range 2 {
+		result := <-results
+		if result.err == nil {
+			succeeded++
+		} else if strings.Contains(string(result.output), "/enroll#") {
+			t.Fatalf("failed bootstrap exposed an invitation: %s", result.output)
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("expected exactly one successful bootstrap, got %d", succeeded)
+	}
+
+	conn := openRegistryFixture(t, p.root+"/app.sqlite")
+	count, err := db.Table("users").WhereEq("administrator", true).Count(conn.Context(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("got %d administrators after concurrent bootstrap, want 1", count)
+	}
+}

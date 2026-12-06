@@ -21,6 +21,7 @@ import (
 	"go.laravel.com/laraveltest"
 
 	"app/bootstrap"
+	"app/opaqueauth"
 	"app/services"
 )
 
@@ -37,6 +38,10 @@ func newHTTPSApplication(t *testing.T) *httpsApplication {
 
 func newHTTPSApplicationWithEnv(t *testing.T, extraEnv map[string]string) *httpsApplication {
 	t.Helper()
+	opaqueKey, err := opaqueauth.CreateSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
 	server := httptest.NewUnstartedServer(nil)
 	t.Cleanup(server.Close)
 	origin := "https://" + server.Listener.Addr().String()
@@ -55,7 +60,8 @@ func newHTTPSApplicationWithEnv(t *testing.T, extraEnv map[string]string) *https
 		"APP_PUBLIC_ORIGIN":        origin,
 		"APP_ENROLLMENT_LIFETIME":  "",
 		"SESSION_DRIVER":           "memory", "CACHE_STORE": "memory", "QUEUE_CONNECTION": "sync",
-		"APP_KEY": "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+		"APP_KEY":               "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+		"APP_OPAQUE_SERVER_KEY": opaqueKey,
 	}
 	for key, value := range extraEnv {
 		env[key] = value
@@ -110,6 +116,10 @@ func newRegistryProcess(t *testing.T) *registryProcess {
 		t.Fatalf("build process harness: %v\n%s", err, output)
 	}
 	p := &registryProcess{t: t, root: root, binary: binary}
+	opaqueKey, err := opaqueauth.CreateSetup()
+	if err != nil {
+		t.Fatal(err)
+	}
 	p.origin = fmt.Sprintf("https://localhost:%d", freePort(t))
 	p.admin = fmt.Sprintf("127.0.0.1:%d", freePort(t))
 	p.configPath = filepath.Join(root, "Caddyfile")
@@ -123,6 +133,7 @@ func newRegistryProcess(t *testing.T) *registryProcess {
 		"APP_REGISTRY_HTTP_SECRET=process-secret-at-least-thirty-two-bytes",
 		"APP_PUBLIC_ORIGIN="+p.origin,
 		"APP_KEY=base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+		"APP_OPAQUE_SERVER_KEY="+opaqueKey,
 		"SESSION_DRIVER=database", "CACHE_STORE=memory", "QUEUE_CONNECTION=sync",
 		"XDG_DATA_HOME="+filepath.Join(root, "data"), "XDG_CONFIG_HOME="+filepath.Join(root, "config"),
 	)
