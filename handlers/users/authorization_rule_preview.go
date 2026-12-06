@@ -1,4 +1,4 @@
-package authorizationrulepreviews
+package users
 
 import (
 	"fmt"
@@ -9,28 +9,27 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"app/handlers/authorizationrules"
 	"app/models"
 	"app/registry"
 )
 
-type Input struct {
+type PreviewAuthorizationRulesInput struct {
 	AuthorizationRules []registry.AuthorizationRule `json:"rules"`
 	ResourceType       string                       `json:"resource_type"`
 	ResourceName       string                       `json:"resource_name"`
 	CredentialKind     string                       `json:"credential_kind"`
 }
 
-func (f *Input) Rules() validation.Rules {
+func (f *PreviewAuthorizationRulesInput) Rules() validation.Rules {
 	return validation.For(f,
-		rule.Field(&f.AuthorizationRules, authorizationrules.ValidAuthorizationRules{}),
+		rule.Field(&f.AuthorizationRules, ValidAuthorizationRules{}),
 		rule.Field(&f.ResourceType, rule.Required, rule.Max(64)),
 		rule.Field(&f.ResourceName, rule.Required, rule.Max(255)),
 		rule.Field(&f.CredentialKind, rule.Required, rule.In("pat")),
 	)
 }
 
-func Store(r *web.Request) *web.Response {
+func PreviewAuthorizationRules(r *web.Request) *web.Response {
 	user, err := model.FromRoute[models.User](r, "user")
 	if err != nil {
 		return web.Fail(err)
@@ -38,7 +37,7 @@ func Store(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.AdministerUsers()); err != nil {
 		return web.Fail(err)
 	}
-	input, err := r.Validate[Input]()
+	input, err := r.Validate[PreviewAuthorizationRulesInput]()
 	if err != nil {
 		return web.Fail(err)
 	}

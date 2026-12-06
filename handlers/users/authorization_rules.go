@@ -1,4 +1,4 @@
-package authorizationrules
+package users
 
 import (
 	"context"
@@ -18,11 +18,11 @@ import (
 	"app/registry"
 )
 
-type UpdateInput struct {
+type UpdateAuthorizationRulesInput struct {
 	AuthorizationRules []registry.AuthorizationRule `json:"rules"`
 }
 
-func (f *UpdateInput) Rules() validation.Rules {
+func (f *UpdateAuthorizationRulesInput) Rules() validation.Rules {
 	return validation.For(f, rule.Field(&f.AuthorizationRules, ValidAuthorizationRules{}))
 }
 
@@ -38,7 +38,7 @@ func (ValidAuthorizationRules) Validate(_ context.Context, field validation.Fiel
 	return nil
 }
 
-func Edit(r *web.Request) *web.Response {
+func EditAuthorizationRules(r *web.Request) *web.Response {
 	user, err := model.FromRoute[models.User](r, "user")
 	if err != nil {
 		return web.Fail(err)
@@ -57,7 +57,7 @@ func Edit(r *web.Request) *web.Response {
 	})
 }
 
-func Update(r *web.Request) *web.Response {
+func UpdateAuthorizationRules(r *web.Request) *web.Response {
 	user, err := model.FromRoute[models.User](r, "user")
 	if err != nil {
 		return web.Fail(err)
@@ -66,7 +66,7 @@ func Update(r *web.Request) *web.Response {
 	if err := auth.Authorize(r, models.AdministerUsers()); err != nil {
 		return web.Fail(err)
 	}
-	input, err := r.Validate[UpdateInput]()
+	input, err := r.Validate[UpdateAuthorizationRulesInput]()
 	if err != nil {
 		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(actor.ID), fmt.Sprint(user.ID), "authorization_rules.updated", "rejected"); auditErr != nil {
 			return web.Fail(auditErr)

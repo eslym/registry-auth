@@ -1,4 +1,4 @@
-package websessions
+package auth
 
 import (
 	"app/actions"
@@ -9,7 +9,12 @@ import (
 	"go.laravel.com/web"
 )
 
-func Create(*web.Request) *web.Response { return inertia.Render("Auth/Login") }
+type StartLoginInput struct {
+	Email string `json:"email"`
+	Value string `json:"value"`
+}
+
+func ShowLogin(*web.Request) *web.Response { return inertia.Render("Auth/Login") }
 
 type LoginInput struct {
 	Value string `json:"value"`
@@ -23,7 +28,7 @@ func (f *LoginInput) Rules() validation.Rules {
 	)
 }
 
-func Store(r *web.Request) *web.Response {
+func FinishLogin(r *web.Request) *web.Response {
 	input, err := r.Validate[LoginInput]()
 	if err != nil {
 		return web.Fail(err)
@@ -40,11 +45,30 @@ func Store(r *web.Request) *web.Response {
 	return web.Redirect("/dashboard")
 }
 
-func Destroy(r *web.Request) *web.Response {
+func Logout(r *web.Request) *web.Response {
 	if err := auth.Logout(r); err != nil {
 		return web.Fail(err)
 	}
 	inertia.ClearHistory(r)
 	inertia.Flash(r, "notification", "You have been signed out.")
 	return web.Redirect("/login")
+}
+
+func (f *StartLoginInput) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Email, rule.Required, rule.Email, rule.Max(254)),
+		rule.Field(&f.Value, rule.Required, rule.Max(2048)),
+	)
+}
+
+func StartLogin(r *web.Request) *web.Response {
+	input, err := r.Validate[StartLoginInput]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	message, err := actions.LoginResponse(r, input.Email, input.Value, r.Session().ID())
+	if err != nil {
+		return web.Invalid("email", "Unable to sign in. Check your credentials and try again.")
+	}
+	return web.JSON(message)
 }

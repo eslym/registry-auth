@@ -1,4 +1,4 @@
-package registrytokens
+package registry
 
 import (
 	"errors"
@@ -8,7 +8,7 @@ import (
 
 	"go.laravel.com/web"
 
-	"app/registry"
+	registryapp "app/registry"
 	"app/services"
 )
 
@@ -20,7 +20,7 @@ func Show(r *web.Request) *web.Response {
 	if query.Get("grant_type") != "" {
 		return web.Text("grant_type is not supported\n").WithStatus(http.StatusBadRequest)
 	}
-	if query.Get("service") != registry.TokenService {
+	if query.Get("service") != registryapp.TokenService {
 		return web.Text("invalid service\n").WithStatus(http.StatusBadRequest)
 	}
 	username, password, ok := r.BasicAuth()
@@ -35,17 +35,17 @@ func Show(r *web.Request) *web.Response {
 		return web.Text("token service unavailable\n").WithStatus(http.StatusServiceUnavailable)
 	}
 	response, err := svc.Registry.IssueToken(r, username, password, query["scope"])
-	if errors.Is(err, registry.ErrInvalidScope) {
+	if errors.Is(err, registryapp.ErrInvalidScope) {
 		return web.Text("invalid scope\n").WithStatus(http.StatusBadRequest)
 	}
-	if errors.Is(err, registry.ErrInsufficientScope) {
+	if errors.Is(err, registryapp.ErrInsufficientScope) {
 		challenge := fmt.Sprintf(`Bearer realm=%q,service=%q,scope=%q,error="insufficient_scope"`,
-			svc.RegistryConfig.ExternalURL+"/api/token", registry.TokenService, strings.Join(query["scope"], " "))
+			svc.RegistryConfig.ExternalURL+"/api/token", registryapp.TokenService, strings.Join(query["scope"], " "))
 		return web.Text("insufficient_scope\n").
 			WithStatus(http.StatusUnauthorized).
 			WithHeader("WWW-Authenticate", challenge)
 	}
-	if errors.Is(err, registry.ErrInvalidPAT) {
+	if errors.Is(err, registryapp.ErrInvalidPAT) {
 		return web.Text("invalid personal access token\n").WithStatus(http.StatusUnauthorized)
 	}
 	if err != nil {

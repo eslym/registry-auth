@@ -27,8 +27,8 @@ Apply these standards when implementing, refactoring, or reviewing the Go applic
 
 ## Handlers and domain logic
 
-- Organize handlers by resource with standard actions: `Index`, `Show`, `Create`, `Store`, `Edit`, `Update`, and `Destroy`.
-- Represent operations outside those actions as focused sub-resources.
+- Organize handlers into cohesive domain packages, with related operations grouped in focused files (for example, authentication flows together in `handlers/auth` and user administration in `handlers/users`).
+- Use standard actions such as `Index`, `Show`, `Store`, `Edit`, `Update`, and `Destroy` when they clearly describe the operation. In a domain package with several resources or flows, use descriptive operation names such as `StartLogin`, `Invite`, or `PreviewAuthorizationRules` to avoid collisions and communicate intent.
 - Keep straightforward request orchestration and persistence in the resource handler. Do not add an `actions` function merely to move or forward the handler's implementation.
 - Extract cohesive domain behavior only when it provides substantive shared logic or encapsulates a meaningful invariant or algorithm. A shared policy evaluator is meaningful; a one-line forwarding wrapper is not.
 - Avoid speculative repositories, generic service layers, and input types that merely shuttle data through unnecessary layers.

@@ -9,40 +9,34 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
-	"app/handlers/authorizationrulepreviews"
-	"app/handlers/authorizationrules"
+	authhandlers "app/handlers/auth"
 	"app/handlers/dashboard"
-	"app/handlers/enrollmentinvitations"
-	"app/handlers/enrollmentrequests"
-	"app/handlers/enrollments"
-	"app/handlers/loginrequests"
 	"app/handlers/users"
-	"app/handlers/websessions"
 	"app/handlers/welcome"
 	appmiddleware "app/middleware"
 )
 
 func Web(route *routing.Router, cfg *config.Config) {
 	route.Get("/", welcome.Show)
-	route.Get("/login", websessions.Create).Name("login").Middleware(appmiddleware.BrowserAuthHeaders{}, auth.RedirectIfAuthenticated{})
-	route.Get("/enroll", enrollments.Create).Middleware(appmiddleware.BrowserAuthHeaders{})
+	route.Get("/login", authhandlers.ShowLogin).Name("login").Middleware(appmiddleware.BrowserAuthHeaders{}, auth.RedirectIfAuthenticated{})
+	route.Get("/enroll", authhandlers.ShowEnrollment).Middleware(appmiddleware.BrowserAuthHeaders{})
 	route.Middleware(appmiddleware.BrowserAuthHeaders{}, middleware.ThrottlePerMinute(60).WithBucket("browser-auth")).Group(func(route *routing.Router) {
-		route.Post("/enrollment-requests", enrollmentrequests.Store).Limits(web.Limits{Body: 4096})
-		route.Post("/enroll", enrollments.Store).Limits(web.Limits{Body: 4096})
-		route.Post("/login-requests", loginrequests.Store).Limits(web.Limits{Body: 4096})
-		route.Post("/login", websessions.Store).Limits(web.Limits{Body: 4096})
+		route.Post("/enrollment-requests", authhandlers.StartEnrollment).Limits(web.Limits{Body: 4096})
+		route.Post("/enroll", authhandlers.FinishEnrollment).Limits(web.Limits{Body: 4096})
+		route.Post("/login-requests", authhandlers.StartLogin).Limits(web.Limits{Body: 4096})
+		route.Post("/login", authhandlers.FinishLogin).Limits(web.Limits{Body: 4096})
 	})
 	route.Middleware(appmiddleware.BrowserAuthHeaders{}, auth.Authenticate{}).Group(func(route *routing.Router) {
 		route.Get("/dashboard", dashboard.Show).Name("dashboard")
-		route.Post("/logout", websessions.Destroy)
+		route.Post("/logout", authhandlers.Logout)
 		route.Get("/users", users.Index)
 		route.Post("/users", users.Store)
 		route.Put("/users/{user}", users.Update)
 		route.Delete("/users/{user}", users.Destroy)
-		route.Post("/users/{user}/invitations", enrollmentinvitations.Store)
-		route.Get("/users/{user}/authorization-rules", authorizationrules.Edit)
-		route.Put("/users/{user}/authorization-rules", authorizationrules.Update)
-		route.Post("/users/{user}/authorization-rules/preview", authorizationrulepreviews.Store)
+		route.Post("/users/{user}/invitations", users.Invite)
+		route.Get("/users/{user}/authorization-rules", users.EditAuthorizationRules)
+		route.Put("/users/{user}/authorization-rules", users.UpdateAuthorizationRules)
+		route.Post("/users/{user}/authorization-rules/preview", users.PreviewAuthorizationRules)
 	})
 
 	route.Fallback(func(*web.Request) *web.Response {

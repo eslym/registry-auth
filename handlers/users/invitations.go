@@ -1,4 +1,4 @@
-package enrollmentinvitations
+package users
 
 import (
 	"context"
@@ -23,7 +23,7 @@ var (
 	errUserDisabled        = errors.New("disabled accounts cannot be invited")
 )
 
-func Store(r *web.Request) *web.Response {
+func Invite(r *web.Request) *web.Response {
 	actor := models.CurrentUser(r)
 	if err := auth.Authorize(r, models.AdministerUsers()); err != nil {
 		return web.Fail(err)
