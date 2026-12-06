@@ -37,6 +37,11 @@ type globToken struct {
 }
 
 func MatchRepositoryGlob(pattern, candidate string) (bool, error) {
+	operations := 0
+	return matchRepositoryGlob(pattern, candidate, &operations)
+}
+
+func matchRepositoryGlob(pattern, candidate string, operations *int) (bool, error) {
 	if err := ValidateRepositoryGlobPattern(pattern); err != nil {
 		return false, err
 	}
@@ -53,10 +58,9 @@ func MatchRepositoryGlob(pattern, candidate string) (bool, error) {
 			return false, fmt.Errorf("empty pattern path component")
 		}
 	}
-	operations := 0
 	for _, alternative := range alternatives {
 		patternParts := strings.Split(alternative, "/")
-		matched, err := matchGlobParts(patternParts, candidateParts, &operations)
+		matched, err := matchGlobParts(patternParts, candidateParts, operations)
 		if err != nil {
 			return false, err
 		}
@@ -93,6 +97,15 @@ func ValidateRepositoryGlobPattern(pattern string) error {
 }
 
 func repositoryGlobCEL(patternValue, candidateValue ref.Val) ref.Val {
+	return repositoryGlobCELWithRuntime(nil, patternValue, candidateValue)
+}
+
+type repositoryGlobRuntime struct {
+	err        error
+	operations int
+}
+
+func repositoryGlobCELWithRuntime(runtime *repositoryGlobRuntime, patternValue, candidateValue ref.Val) ref.Val {
 	pattern, ok := patternValue.(types.String)
 	if !ok {
 		return types.NoSuchOverloadErr()
@@ -101,7 +114,18 @@ func repositoryGlobCEL(patternValue, candidateValue ref.Val) ref.Val {
 	if !ok {
 		return types.NoSuchOverloadErr()
 	}
-	matched, err := MatchRepositoryGlob(string(pattern), string(candidate))
+	var matched bool
+	var err error
+	if runtime == nil {
+		matched, err = MatchRepositoryGlob(string(pattern), string(candidate))
+	} else if runtime.err != nil {
+		return types.NewErr("invalid repository glob: %v", runtime.err)
+	} else {
+		matched, err = matchRepositoryGlob(string(pattern), string(candidate), &runtime.operations)
+		if err != nil {
+			runtime.err = err
+		}
+	}
 	if err != nil {
 		return types.NewErr("invalid repository glob: %v", err)
 	}

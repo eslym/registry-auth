@@ -207,6 +207,50 @@ func TestRepositoryGlobMatchingWorkIsBoundedWithinOneCall(t *testing.T) {
 	}
 }
 
+func TestRepositoryGlobRuntimeFailuresCannotBeMasked(t *testing.T) {
+	largeCandidate := strings.Repeat("a", MaxGlobCandidateRunes)
+	expensivePattern := strings.Repeat("*", 220) + "z"
+	cases := []struct {
+		name       string
+		expression string
+		resource   string
+	}{
+		{"malformed disjunction true", `glob(resource_name, "team/app") || true`, `team/{broken`},
+		{"malformed conjunction false", `glob(resource_name, "team/app") && false`, `team/{broken`},
+		{"malformed negation", `!glob(resource_name, "team/app")`, `team/{broken`},
+		{"malformed conditional", `true ? glob(resource_name, "team/app") : false`, `team/{broken`},
+		{"malformed comprehension", `["team/{broken"].exists(pattern, glob(pattern, "team/app")) || true`, "team/app"},
+		{"per-call work disjunction true", `glob(resource_name, "` + largeCandidate + `") || true`, expensivePattern},
+		{"aggregate evaluation budget disjunction true", strings.Repeat(`glob("z*", resource_name) || `, 12) + `true`, largeCandidate},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			rules := []AuthorizationRule{
+				{Expression: test.expression, Actions: []string{"pull"}},
+				{Expression: "true", Actions: []string{"pull"}},
+			}
+			_, err := Evaluate(rules, AuthorizationContext{Resource: Resource{Name: test.resource}})
+			if err == nil {
+				t.Fatal("expected evaluated glob failure to deny the policy despite CEL masking and later rules")
+			}
+			if test.name == "per-call work disjunction true" && !strings.Contains(err.Error(), "glob matching work exceeds limit") {
+				t.Fatalf("expected matcher work exhaustion, got %v", err)
+			}
+		})
+	}
+}
+
+func TestRepositoryGlobRuntimeFailureInShortCircuitedBranchIsIgnored(t *testing.T) {
+	rules := []AuthorizationRule{{Expression: `true || glob(resource_name, "team/app")`, Actions: []string{"pull"}}}
+	got, err := Evaluate(rules, AuthorizationContext{Resource: Resource{Name: `team/{broken`}})
+	if err != nil {
+		t.Fatalf("uninvoked glob should not fail evaluation: %v", err)
+	}
+	if !got.Matched {
+		t.Fatalf("valid short-circuit result should match: %+v", got)
+	}
+}
+
 func celString(value string) string {
 	encoded, _ := json.Marshal(value)
 	return string(encoded)

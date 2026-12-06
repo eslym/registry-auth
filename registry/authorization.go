@@ -8,6 +8,7 @@ import (
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 	"go.laravel.com/model"
 	exprpb "google.golang.org/genproto/googleapis/api/expr/v1alpha1"
 
@@ -60,15 +61,19 @@ func Evaluate(rules []AuthorizationRule, context AuthorizationContext) (Authoriz
 	}
 	vars := authorizationVariables(context)
 	remainingCost := uint64(MaxEvaluationCost)
+	globRuntime := &repositoryGlobRuntime{}
 	for i, rule := range rules {
 		if err := validateActions(rule.Actions); err != nil {
 			return AuthorizationResult{}, fmt.Errorf("authorization rule at position %d: %w", i+1, err)
 		}
-		program, err := compileAuthorizationExpression(rule.Expression, remainingCost)
+		program, err := compileAuthorizationExpressionWithGlobRuntime(rule.Expression, remainingCost, globRuntime)
 		if err != nil {
 			return AuthorizationResult{}, fmt.Errorf("authorization expression at position %d: %w", i+1, err)
 		}
 		value, details, err := program.Eval(vars)
+		if globRuntime.err != nil {
+			return AuthorizationResult{}, fmt.Errorf("evaluate authorization expression at position %d: %w", i+1, globRuntime.err)
+		}
 		if err != nil {
 			return AuthorizationResult{}, fmt.Errorf("evaluate authorization expression at position %d: %w", i+1, err)
 		}
@@ -123,10 +128,14 @@ func ValidateExpression(expression string) error {
 }
 
 func compileAuthorizationExpression(expression string, costLimit uint64) (cel.Program, error) {
+	return compileAuthorizationExpressionWithGlobRuntime(expression, costLimit, nil)
+}
+
+func compileAuthorizationExpressionWithGlobRuntime(expression string, costLimit uint64, globRuntime *repositoryGlobRuntime) (cel.Program, error) {
 	if len(expression) == 0 || len(expression) > MaxExpressionBytes {
 		return nil, fmt.Errorf("authorization expression exceeds size limits")
 	}
-	env, err := authorizationEnvironment()
+	env, err := authorizationEnvironment(globRuntime)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +211,7 @@ func validateLiteralGlobPatterns(expression *exprpb.Expr) error {
 	return nil
 }
 
-func authorizationEnvironment() (*cel.Env, error) {
+func authorizationEnvironment(globRuntime *repositoryGlobRuntime) (*cel.Env, error) {
 	return cel.NewEnv(
 		cel.Variable("principal_id", cel.StringType),
 		cel.Variable("principal_name", cel.StringType),
@@ -215,7 +224,9 @@ func authorizationEnvironment() (*cel.Env, error) {
 			globFunctionOverload,
 			[]*cel.Type{cel.StringType, cel.StringType},
 			cel.BoolType,
-			cel.BinaryBinding(repositoryGlobCEL),
+			cel.BinaryBinding(func(pattern, candidate ref.Val) ref.Val {
+				return repositoryGlobCELWithRuntime(globRuntime, pattern, candidate)
+			}),
 		)),
 		cel.ParserExpressionSizeLimit(MaxExpressionBytes),
 		cel.ParserRecursionLimit(MaxExpressionDepth),
