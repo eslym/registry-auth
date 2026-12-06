@@ -131,13 +131,13 @@ func TestRegistryStartupRejectsInvalidStorageSettings(t *testing.T) {
 		env     []string
 		message string
 	}{
-		{"unknown backend", []string{"APP_REGISTRY_STORAGE=unknown"}, "storage must be filesystem or s3"},
-		{"short HTTP secret", []string{"APP_REGISTRY_HTTP_SECRET=short"}, "secret must contain at least 32 bytes"},
+		{"unknown backend", []string{"REGISTRY_STORAGE=unknown"}, "storage must be filesystem or s3"},
+		{"short HTTP secret", []string{"REGISTRY_HTTP_SECRET=short"}, "secret must contain at least 32 bytes"},
 		{"unsafe public origin", []string{"APP_PUBLIC_ORIGIN=http://registry.example.test"}, "HTTPS except for loopback development origins"},
-		{"incomplete S3", []string{"APP_REGISTRY_STORAGE=s3", "APP_REGISTRY_S3_BUCKET=", "APP_REGISTRY_S3_REGION="}, "S3 bucket and region are required"},
-		{"unsafe S3 endpoint", []string{"APP_REGISTRY_STORAGE=s3", "APP_REGISTRY_S3_BUCKET=fixture", "APP_REGISTRY_S3_REGION=us-east-1", "APP_REGISTRY_S3_ENDPOINT=http://example.com"}, "S3 endpoint must be an HTTPS URL"},
-		{"incomplete S3 credentials", []string{"APP_REGISTRY_STORAGE=s3", "APP_REGISTRY_S3_BUCKET=fixture", "APP_REGISTRY_S3_REGION=us-east-1", "APP_REGISTRY_S3_ACCESS_KEY=only-one", "APP_REGISTRY_S3_SECRET_KEY="}, "keys must be provided together"},
-		{"shared persistence boundary", []string{"APP_REGISTRY_STORAGE_PATH=" + process.root}, "database must be separate"},
+		{"incomplete S3", []string{"REGISTRY_STORAGE=s3", "REGISTRY_S3_BUCKET=", "REGISTRY_S3_REGION="}, "S3 bucket and region are required"},
+		{"unsafe S3 endpoint", []string{"REGISTRY_STORAGE=s3", "REGISTRY_S3_BUCKET=fixture", "REGISTRY_S3_REGION=us-east-1", "REGISTRY_S3_ENDPOINT=http://example.com"}, "S3 endpoint must be an HTTPS URL"},
+		{"incomplete S3 credentials", []string{"REGISTRY_STORAGE=s3", "REGISTRY_S3_BUCKET=fixture", "REGISTRY_S3_REGION=us-east-1", "REGISTRY_S3_ACCESS_KEY=only-one", "REGISTRY_S3_SECRET_KEY="}, "keys must be provided together"},
+		{"shared persistence boundary", []string{"REGISTRY_STORAGE_PATH=" + process.root}, "database must be separate"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			process.start(scenario.env...)
@@ -160,9 +160,9 @@ func TestRegistryStartupRejectsInvalidStorageSettings(t *testing.T) {
 	process.waitHealthy()
 	process.stop()
 	t.Run("configured S3 driver constructs without local filesystem settings", func(t *testing.T) {
-		process.start("APP_REGISTRY_STORAGE=s3", "APP_REGISTRY_STORAGE_PATH=",
-			"APP_REGISTRY_S3_BUCKET=configuration-fixture", "APP_REGISTRY_S3_REGION=us-east-1",
-			"APP_REGISTRY_S3_ACCESS_KEY=fixture", "APP_REGISTRY_S3_SECRET_KEY=fixture")
+		process.start("REGISTRY_STORAGE=s3", "REGISTRY_STORAGE_PATH=",
+			"REGISTRY_S3_BUCKET=configuration-fixture", "REGISTRY_S3_REGION=us-east-1",
+			"REGISTRY_S3_ACCESS_KEY=fixture", "REGISTRY_S3_SECRET_KEY=fixture")
 		process.waitHealthy()
 		assertHTTPStatus(t, process.client, process.origin+"/v2/", http.StatusUnauthorized)
 		process.stop()

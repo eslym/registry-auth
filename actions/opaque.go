@@ -193,7 +193,7 @@ func invitedUser(ctx context.Context, invitation string) (int64, error) {
 func opaqueServer(ctx context.Context) (*opaqueauth.Server, error) {
 	server, err := opaqueauth.NewServer(services.From(ctx).OpaqueServerKey)
 	if err != nil {
-		return nil, errors.New("authentication unavailable; APP_OPAQUE_SERVER_KEY must be configured")
+		return nil, errors.New("authentication unavailable; AUTH_OPAQUE_SERVER_SETUP must be configured")
 	}
 	return server, nil
 }

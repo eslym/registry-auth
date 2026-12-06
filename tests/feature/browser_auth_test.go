@@ -86,7 +86,7 @@ func testInvitationLifetime(t *testing.T, lifetime string, advance time.Duration
 	t.Helper()
 	extraEnv := map[string]string{"APP_WEB_SESSION_IDLE": "48h"}
 	if lifetime != "" {
-		extraEnv["APP_ENROLLMENT_LIFETIME"] = lifetime
+		extraEnv["AUTH_ENROLLMENT_LIFETIME"] = lifetime
 	}
 	p := newHTTPSApplicationWithEnv(t, extraEnv)
 	invitationOutput := p.clock.Command("admin:bootstrap --email=admin@example.test").AssertSuccessful().Stdout

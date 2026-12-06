@@ -10,7 +10,7 @@ import (
 	"app/services"
 )
 
-var errOpaqueKeyAlreadyConfigured = errors.New("APP_OPAQUE_SERVER_KEY is already configured")
+var errOpaqueKeyAlreadyConfigured = errors.New("AUTH_OPAQUE_SERVER_SETUP is already configured")
 
 type GenerateOpaqueServerKey struct{}
 

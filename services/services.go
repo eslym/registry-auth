@@ -21,28 +21,28 @@ type Services struct {
 
 func New(env *config.Env, app *laravel.App) Services {
 	return Services{
-		InvitationLifetime: env.Value("APP_ENROLLMENT_LIFETIME", 24*time.Hour, time.ParseDuration),
-		OpaqueServerKey:    env.String("APP_OPAQUE_SERVER_KEY", ""),
+		InvitationLifetime: env.Value("AUTH_ENROLLMENT_LIFETIME", 24*time.Hour, time.ParseDuration),
+		OpaqueServerKey:    env.String("AUTH_OPAQUE_SERVER_SETUP", ""),
 		RegistryConfig: registry.Config{
-			Storage:     env.String("APP_REGISTRY_STORAGE", "filesystem"),
-			StoragePath: env.String("APP_REGISTRY_STORAGE_PATH", ""),
-			HTTPSecret:  env.String("APP_REGISTRY_HTTP_SECRET", ""),
+			Storage:     env.String("REGISTRY_STORAGE", "filesystem"),
+			StoragePath: env.String("REGISTRY_STORAGE_PATH", ""),
+			HTTPSecret:  env.String("REGISTRY_HTTP_SECRET", ""),
 			ExternalURL: env.String("APP_PUBLIC_ORIGIN", ""),
 			DatabaseURL: app.Config().Database.URL,
-			S3Bucket:    env.String("APP_REGISTRY_S3_BUCKET", ""),
-			S3Region:    env.String("APP_REGISTRY_S3_REGION", ""),
-			S3Endpoint:  env.String("APP_REGISTRY_S3_ENDPOINT", ""),
-			S3AccessKey: env.String("APP_REGISTRY_S3_ACCESS_KEY", ""),
-			S3SecretKey: env.String("APP_REGISTRY_S3_SECRET_KEY", ""),
+			S3Bucket:    env.String("REGISTRY_S3_BUCKET", ""),
+			S3Region:    env.String("REGISTRY_S3_REGION", ""),
+			S3Endpoint:  env.String("REGISTRY_S3_ENDPOINT", ""),
+			S3AccessKey: env.String("REGISTRY_S3_ACCESS_KEY", ""),
+			S3SecretKey: env.String("REGISTRY_S3_SECRET_KEY", ""),
 		}}
 }
 
 func (s *Services) Start(ctx context.Context) (io.Closer, error) {
 	if s.OpaqueServerKey == "" {
-		return nil, errors.New("APP_OPAQUE_SERVER_KEY is not set")
+		return nil, errors.New("AUTH_OPAQUE_SERVER_SETUP is not set")
 	}
 	if _, err := opaqueauth.NewServer(s.OpaqueServerKey); err != nil {
-		return nil, errors.New("APP_OPAQUE_SERVER_KEY is malformed or invalid")
+		return nil, errors.New("AUTH_OPAQUE_SERVER_SETUP is malformed or invalid")
 	}
 	lease, err := registry.Acquire(ctx, s.RegistryConfig)
 	if err != nil {

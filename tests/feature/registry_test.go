@@ -48,7 +48,7 @@ func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("APP_OPAQUE_SERVER_KEY", opaqueKey)
+	t.Setenv("AUTH_OPAQUE_SERVER_SETUP", opaqueKey)
 	databasePath := t.TempDir() + "/app.sqlite"
 	t.Setenv("DATABASE_URL", "sqlite:"+databasePath)
 	t.Setenv("SESSION_DRIVER", "memory")
@@ -67,8 +67,8 @@ func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv("APP_REGISTRY_STORAGE_PATH", t.TempDir())
-	t.Setenv("APP_REGISTRY_HTTP_SECRET", "test-secret-at-least-32-bytes-long")
+	t.Setenv("REGISTRY_STORAGE_PATH", t.TempDir())
+	t.Setenv("REGISTRY_HTTP_SECRET", "test-secret-at-least-32-bytes-long")
 	t.Setenv("APP_PUBLIC_ORIGIN", fmt.Sprintf("https://localhost:%d", port))
 	seedPATFixture(t, databasePath, "fixture-pat", "fixture-secret", "fixture-user", "repository:fixture:pull", time.Now().Add(time.Hour))
 	seedPATFixture(t, databasePath, "docker-pat", "docker-secret", "docker-user", "repository:docker-fixture:pull,push", time.Now().Add(time.Hour))
@@ -484,12 +484,12 @@ localhost:%d {
 	})
 
 	t.Run("rejected reload preserves current owner", func(t *testing.T) {
-		secret := os.Getenv("APP_REGISTRY_HTTP_SECRET")
-		t.Setenv("APP_REGISTRY_HTTP_SECRET", "changed-secret-at-least-thirty-two-bytes")
+		secret := os.Getenv("REGISTRY_HTTP_SECRET")
+		t.Setenv("REGISTRY_HTTP_SECRET", "changed-secret-at-least-thirty-two-bytes")
 		if err := caddy.Load(config, true); err == nil {
 			t.Fatal("reload accepted competing registry configuration")
 		}
-		t.Setenv("APP_REGISTRY_HTTP_SECRET", secret)
+		t.Setenv("REGISTRY_HTTP_SECRET", secret)
 		response := requestToken(resourceURL, "Bearer "+tokenResponse.Token)
 		defer response.Body.Close()
 		if response.StatusCode == http.StatusUnauthorized || response.StatusCode >= 500 {

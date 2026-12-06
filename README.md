@@ -13,17 +13,18 @@ registry.example.com {
 
 - `DATABASE_URL=sqlite:/var/lib/registry-auth/app.sqlite`
 - `APP_PUBLIC_ORIGIN=https://registry.example.com` (HTTPS origin only)
-- `APP_OPAQUE_SERVER_KEY`: stable OPAQUE server key material; generate once with
+- `AUTH_ENROLLMENT_LIFETIME=24h`: one-time enrollment invitation lifetime.
+- `AUTH_OPAQUE_SERVER_SETUP`: stable OPAQUE server key material; generate once with
   `./registry-app opaque:key-generate` while it is unset. Store it as a secret,
   back it up with the database, and never rotate it casually: changing or losing
   it invalidates existing browser enrollments.
-- `APP_REGISTRY_HTTP_SECRET`: stable secret of at least 32 bytes
-- `APP_REGISTRY_STORAGE=filesystem` (default) or `s3`
-- Filesystem: `APP_REGISTRY_STORAGE_PATH=/var/lib/registry-auth/content`
-- S3: `APP_REGISTRY_S3_BUCKET` and `APP_REGISTRY_S3_REGION`; optionally paired
-  `APP_REGISTRY_S3_ACCESS_KEY` / `APP_REGISTRY_S3_SECRET_KEY`. Omit both to use
+- `REGISTRY_HTTP_SECRET`: stable secret of at least 32 bytes
+- `REGISTRY_STORAGE=filesystem` (default) or `s3`
+- Filesystem: `REGISTRY_STORAGE_PATH=/var/lib/registry-auth/content`
+- S3: `REGISTRY_S3_BUCKET` and `REGISTRY_S3_REGION`; optionally paired
+  `REGISTRY_S3_ACCESS_KEY` / `REGISTRY_S3_SECRET_KEY`. Omit both to use
   the upstream AWS credential chain.
-- S3-compatible service: optional `APP_REGISTRY_S3_ENDPOINT=https://…`;
+- S3-compatible service: optional `REGISTRY_S3_ENDPOINT=https://…`;
   custom endpoints use path-style addressing. TLS verification remains enabled,
   signature v4 is enabled, and the bucket must already exist. Downloads may
   redirect to upstream presigned S3 URLs, so clients need access to that endpoint.
@@ -40,7 +41,7 @@ go build -o registry-app .
 ```
 
 Before serving traffic or bootstrapping the first administrator, generate and
-persist `APP_OPAQUE_SERVER_KEY` in the deployment environment or `.env`:
+persist `AUTH_OPAQUE_SERVER_SETUP` in the deployment environment or `.env`:
 
 ```sh
 ./registry-app laravel opaque:key-generate

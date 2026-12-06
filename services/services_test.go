@@ -13,7 +13,7 @@ func TestStartRejectsMissingOrMalformedOpaqueKeyWithoutEcho(t *testing.T) {
 		if err == nil {
 			t.Fatalf("Start accepted key %q", key)
 		}
-		if !strings.Contains(err.Error(), "APP_OPAQUE_SERVER_KEY") {
+		if !strings.Contains(err.Error(), "AUTH_OPAQUE_SERVER_SETUP") {
 			t.Fatalf("error did not identify configuration: %v", err)
 		}
 		if strings.Contains(err.Error(), key) && key != "" {

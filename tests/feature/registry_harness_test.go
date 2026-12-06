@@ -55,13 +55,13 @@ func newHTTPSApplicationWithEnv(t *testing.T, extraEnv map[string]string) *https
 	})
 	env := map[string]string{
 		"APP_ENV": "testing", "DATABASE_URL": "sqlite:" + path,
-		"APP_REGISTRY_STORAGE": "filesystem", "APP_REGISTRY_STORAGE_PATH": t.TempDir(),
-		"APP_REGISTRY_HTTP_SECRET": "deterministic-test-secret-at-least-32-bytes",
+		"REGISTRY_STORAGE": "filesystem", "REGISTRY_STORAGE_PATH": t.TempDir(),
+		"REGISTRY_HTTP_SECRET":     "deterministic-test-secret-at-least-32-bytes",
 		"APP_PUBLIC_ORIGIN":        origin,
-		"APP_ENROLLMENT_LIFETIME":  "",
+		"AUTH_ENROLLMENT_LIFETIME": "",
 		"SESSION_DRIVER":           "memory", "CACHE_STORE": "memory", "QUEUE_CONNECTION": "sync",
-		"APP_KEY":               "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
-		"APP_OPAQUE_SERVER_KEY": opaqueKey,
+		"APP_KEY":                  "base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+		"AUTH_OPAQUE_SERVER_SETUP": opaqueKey,
 	}
 	for key, value := range extraEnv {
 		env[key] = value
@@ -129,11 +129,11 @@ func newRegistryProcess(t *testing.T) *registryProcess {
 	}
 	p.env = append(os.Environ(),
 		"APP_ENV=testing", "DATABASE_URL=sqlite:"+filepath.Join(root, "app.sqlite"),
-		"APP_REGISTRY_STORAGE=filesystem", "APP_REGISTRY_STORAGE_PATH="+filepath.Join(root, "content"),
-		"APP_REGISTRY_HTTP_SECRET=process-secret-at-least-thirty-two-bytes",
+		"REGISTRY_STORAGE=filesystem", "REGISTRY_STORAGE_PATH="+filepath.Join(root, "content"),
+		"REGISTRY_HTTP_SECRET=process-secret-at-least-thirty-two-bytes",
 		"APP_PUBLIC_ORIGIN="+p.origin,
 		"APP_KEY=base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
-		"APP_OPAQUE_SERVER_KEY="+opaqueKey,
+		"AUTH_OPAQUE_SERVER_SETUP="+opaqueKey,
 		"SESSION_DRIVER=database", "CACHE_STORE=memory", "QUEUE_CONNECTION=sync",
 		"XDG_DATA_HOME="+filepath.Join(root, "data"), "XDG_CONFIG_HOME="+filepath.Join(root, "config"),
 	)
