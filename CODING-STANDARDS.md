@@ -13,7 +13,7 @@ Apply these standards when implementing, refactoring, or reviewing the Go applic
 - Validate request bodies and query input with Laravel's typed validation APIs and rules before using the input.
 - Express required fields, formats, lengths, ranges, allowed values, and cross-field input constraints through validators, including custom rules where needed. Return framework validation errors to forms.
 - Keep request validation out of hand-written `if/else` chains. Client-side checks supplement server validation; they never replace it.
-- Use guard clauses and early returns to keep control flow shallow; avoid `else` and `else if` chains.
+- For request validation, use framework rules instead of hand-written `if/else` checks. Elsewhere, use `if/else`, switches, or guard clauses according to which makes the type-safe control flow clearest.
 - Keep authorization in model abilities/policies and use framework authorization checks at request boundaries.
 - Enforce state-dependent domain invariants inside the transaction that performs the mutation. Validators alone cannot protect against concurrent state changes.
 - Ordinary Go error checks remain appropriate; framework validators are for input validation, not a replacement for error handling.
