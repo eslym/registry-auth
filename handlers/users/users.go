@@ -1,12 +1,14 @@
 package users
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/db"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
@@ -17,6 +19,8 @@ import (
 	"app/models"
 	"app/services"
 )
+
+var errLastEnabledAdministrator = errors.New("the last enabled administrator cannot be removed")
 
 type UserData struct {
 	ID            int64  `json:"id"`
@@ -72,9 +76,26 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	created, token, err := actions.CreateUser(r, actor, actions.UserDetails{
-		Name: form.Name, Email: form.Email, Administrator: form.Administrator,
-	}, services.From(r).InvitationLifetime)
+	var created models.User
+	var token string
+	err = db.Transaction(r, func(ctx context.Context) error {
+		created = models.User{
+			Name: form.Name, Email: form.Email,
+			Password: actions.NewOpaqueOnlyPassword(), Administrator: form.Administrator,
+		}
+		if err := model.Create(ctx, &created); err != nil {
+			return err
+		}
+		var err error
+		token, err = actions.NewEnrollmentInvitation(ctx, created.ID, services.From(ctx).InvitationLifetime)
+		if err != nil {
+			return err
+		}
+		if err := actions.AuditAuthentication(ctx, actor.Email, created.Email, "user.created", "success"); err != nil {
+			return err
+		}
+		return actions.AuditAuthentication(ctx, actor.Email, created.Email, "invitation.issued", "success")
+	})
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -114,10 +135,49 @@ func Update(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	err = actions.UpdateUser(r, actor, &target, actions.UserDetails{
-		Name: form.Name, Email: form.Email, Administrator: form.Administrator, Disabled: form.Disabled,
+	previousTarget := ""
+	event := ""
+	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
+		current, err := model.Find[models.User](ctx, target.ID)
+		if err != nil {
+			return err
+		}
+		previousTarget = fmt.Sprintf("user:%d (%s)", current.ID, current.Email)
+		event = "user.updated"
+		if !current.Disabled && form.Disabled {
+			event = "user.disabled"
+		}
+		if current.Administrator && !form.Administrator && event != "user.disabled" {
+			event = "user.demoted"
+		}
+		if err := ensureLastEnabledAdministratorRemains(ctx, current, form.Administrator && !form.Disabled); err != nil {
+			return err
+		}
+		if current.Email != form.Email {
+			if _, err := model.Query[models.RegistryPersonalAccessToken]().
+				WhereEq("subject", current.Email).
+				Update(ctx, db.Values{"subject": form.Email}); err != nil {
+				return err
+			}
+			if _, err := model.Query[models.RegistryAccessToken]().
+				WhereEq("subject", current.Email).
+				Update(ctx, db.Values{"subject": form.Email}); err != nil {
+				return err
+			}
+		}
+		if err := model.Update(ctx, &current, db.Values{
+			"name": form.Name, "email": form.Email,
+			"administrator": form.Administrator, "disabled": form.Disabled,
+		}); err != nil {
+			return fmt.Errorf("update user: %w", err)
+		}
+		updatedTarget := fmt.Sprintf("user:%d (%s)", current.ID, form.Email)
+		return actions.AuditAuthentication(ctx, actor.Email, updatedTarget, event, "success")
 	})
-	if errors.Is(err, actions.ErrLastEnabledAdministrator) {
+	if errors.Is(err, errLastEnabledAdministrator) {
+		if auditErr := actions.AuditAuthentication(r, actor.Email, previousTarget, event, "rejected_last_administrator"); auditErr != nil {
+			return web.Fail(fmt.Errorf("record rejected user update: %w", auditErr))
+		}
 		return web.Invalid("general", "The last enabled administrator cannot be disabled or demoted.")
 	}
 	if err != nil {
@@ -136,8 +196,37 @@ func Destroy(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	err = actions.DeleteUser(r, actor, &target)
-	if errors.Is(err, actions.ErrLastEnabledAdministrator) {
+	deletionTarget := ""
+	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
+		current, err := model.Find[models.User](ctx, target.ID)
+		if err != nil {
+			return err
+		}
+		deletionTarget = current.Email
+		if err := ensureLastEnabledAdministratorRemains(ctx, current, false); err != nil {
+			return err
+		}
+		if _, err := model.Query[models.EnrollmentInvitation]().WhereEq("user_id", current.ID).Delete(ctx); err != nil {
+			return err
+		}
+		if _, err := model.Query[models.OpaqueLoginRequest]().WhereEq("user_id", current.ID).Delete(ctx); err != nil {
+			return err
+		}
+		if _, err := model.Query[models.RegistryAccessToken]().WhereEq("subject", current.Email).Delete(ctx); err != nil {
+			return err
+		}
+		if _, err := model.Query[models.RegistryPersonalAccessToken]().WhereEq("subject", current.Email).Delete(ctx); err != nil {
+			return err
+		}
+		if err := model.Delete(ctx, &current); err != nil {
+			return fmt.Errorf("delete user: %w", err)
+		}
+		return actions.AuditAuthentication(ctx, actor.Email, current.Email, "user.deleted", "success")
+	})
+	if errors.Is(err, errLastEnabledAdministrator) {
+		if auditErr := actions.AuditAuthentication(r, actor.Email, deletionTarget, "user.deleted", "rejected_last_administrator"); auditErr != nil {
+			return web.Fail(fmt.Errorf("record rejected user deletion: %w", auditErr))
+		}
 		return web.Invalid("general", "The last enabled administrator cannot be deleted.")
 	}
 	if err != nil {
@@ -153,6 +242,21 @@ func authorize(r *web.Request) (*models.User, *web.Response) {
 		return nil, web.Fail(err)
 	}
 	return actor, nil
+}
+
+func ensureLastEnabledAdministratorRemains(ctx context.Context, current models.User, remainsEnabled bool) error {
+	if !current.Administrator || current.Disabled || remainsEnabled {
+		return nil
+	}
+	count, err := model.Query[models.User]().
+		WhereEq("administrator", true).WhereEq("disabled", false).Count(ctx)
+	if err != nil {
+		return err
+	}
+	if count > 1 {
+		return nil
+	}
+	return errLastEnabledAdministrator
 }
 
 func userData(user models.User) UserData {

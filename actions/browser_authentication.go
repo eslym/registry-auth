@@ -66,7 +66,7 @@ func BootstrapAdministrator(ctx context.Context, origin, name, email string, lif
 	if err != nil {
 		return "", errors.New("could not protect authentication setup")
 	}
-	token := randomCredential()
+	var invitation string
 	err = db.Transaction(ctx, func(ctx context.Context) error {
 		_, created, err := model.FirstOrCreate[models.BrowserAuthSetup](ctx,
 			db.Values{"id": int64(1)},
@@ -78,12 +78,15 @@ func BootstrapAdministrator(ctx context.Context, origin, name, email string, lif
 		if !created {
 			return errors.New("initial administrator enrollment has already been initiated")
 		}
-		user := models.User{Name: name, Email: strings.ToLower(email), Password: "OPAQUE-only:" + randomCredential(), Administrator: true}
+		user := models.User{
+			Name: details.Name, Email: details.Email,
+			Password: NewOpaqueOnlyPassword(), Administrator: true,
+		}
 		if err := model.Create(ctx, &user); err != nil {
 			return err
 		}
-		invitation := models.EnrollmentInvitation{ID: credentialVerifier(token), UserID: user.ID, ExpiresAt: date.Now(ctx).Add(lifetime).Unix()}
-		if err := model.Create(ctx, &invitation); err != nil {
+		invitation, err = NewEnrollmentInvitation(ctx, user.ID, lifetime)
+		if err != nil {
 			return err
 		}
 		return AuditAuthentication(ctx, "local-operator", user.Email, "bootstrap", "success")
@@ -94,7 +97,7 @@ func BootstrapAdministrator(ctx context.Context, origin, name, email string, lif
 		}
 		return "", err
 	}
-	return strings.TrimRight(origin, "/") + "/enroll#" + token, nil
+	return strings.TrimRight(origin, "/") + "/enroll#" + invitation, nil
 }
 
 func AuditAuthentication(ctx context.Context, actor, target, event, outcome string) error {
@@ -116,6 +119,10 @@ func NewEnrollmentInvitation(ctx context.Context, userID int64, lifetime time.Du
 		return "", err
 	}
 	return token, nil
+}
+
+func NewOpaqueOnlyPassword() string {
+	return "OPAQUE-only:" + randomCredential()
 }
 
 func randomCredential() string {
