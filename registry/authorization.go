@@ -92,6 +92,36 @@ func Evaluate(rules []AuthorizationRule, context AuthorizationContext) (Authoriz
 	return evaluate(rules, context, MaxRules)
 }
 
+func EvaluatePAT(userRules []AuthorizationRule, groups []GroupPolicy, mode string, restrictions []AuthorizationRule, context AuthorizationContext) (AuthorizationResult, error) {
+	account, err := EvaluateAccount(userRules, groups, context)
+	if err != nil {
+		return AuthorizationResult{}, err
+	}
+	switch mode {
+	case "inherit":
+		return account, nil
+	case "restricted":
+		context.Principal.Groups = []string{}
+		for _, group := range groups {
+			context.Principal.Groups = append(context.Principal.Groups, group.Name)
+		}
+		restriction, err := Evaluate(restrictions, context)
+		if err != nil {
+			return AuthorizationResult{}, err
+		}
+		actions := []string{}
+		for _, action := range account.Actions {
+			if containsAction(restriction.Actions, action) {
+				actions = append(actions, action)
+			}
+		}
+		account.Actions = actions
+		return account, nil
+	default:
+		return AuthorizationResult{}, fmt.Errorf("unknown PAT restriction mode")
+	}
+}
+
 func evaluate(rules []AuthorizationRule, context AuthorizationContext, maxRules int) (AuthorizationResult, error) {
 	if len(rules) > maxRules {
 		return AuthorizationResult{}, fmt.Errorf("authorization rule count exceeds limit")

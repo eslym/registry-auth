@@ -1,0 +1,254 @@
+package feature_test
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"app/database/factories"
+	"app/models"
+	"app/tests"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
+)
+
+func TestPATCreationRequiresRecentOPAQUEAuthentication(t *testing.T) {
+	client := tests.New(t)
+	user := client.Create(factories.User)
+	client.PostJSON("/personal-access-tokens", map[string]any{"name": "automation", "mode": "inherit"}).AssertUnauthorized()
+	client.ActingAs(&user).PostJSON("/personal-access-tokens", map[string]any{
+		"name": "automation", "mode": "inherit",
+	}).AssertForbidden()
+	client.AssertDatabaseCount("registry_personal_access_tokens", 0)
+}
+
+func TestPATCredentialConfirmationRequiresRealOPAQUEProof(t *testing.T) {
+	client := tests.New(t)
+	user := client.Create(factories.User)
+	browser := client.ActingAs(&user)
+	browser.PostJSON("/credential-confirmation-requests", map[string]string{"value": "malformed"}).
+		AssertUnprocessable().AssertInvalid("value")
+	browser.PostJSON("/credential-confirmation", map[string]string{"tx": "invalid", "value": "malformed"}).
+		AssertUnprocessable().AssertInvalid("value")
+	browser.PostJSON("/personal-access-tokens", map[string]any{"name": "unproven", "mode": "inherit"}).AssertForbidden()
+}
+
+func TestRestrictedPATsCannotExtendAccountGrantsAndRevocationIsImmediate(t *testing.T) {
+	p := newHTTPSApplication(t)
+	user := p.clock.Create(factories.User)
+	account := models.UserAuthorizationRule{UserID: user.ID, Position: 0, Expression: "true", Actions: `["pull","push"]`}
+	if err := model.Create(p.clock.Context(), &account); err != nil {
+		t.Fatal(err)
+	}
+	browser := p.clock.ActingAs(&user).WithSession(map[string]any{
+		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(p.clock.Context()).Unix(),
+	})
+	response := browser.PostJSON("/personal-access-tokens", map[string]any{
+		"name": "restricted", "mode": "restricted",
+		"rules": []map[string]any{
+			{"expression": `resource_name == "team/private"`, "actions": []string{}},
+			{"expression": "true", "actions": []string{"pull", "delete"}},
+		},
+	}).AssertCreated()
+	var issued struct {
+		Token struct {
+			ID string `json:"id"`
+		} `json:"token"`
+		Secret string `json:"secret"`
+	}
+	if err := json.Unmarshal([]byte(response.Body), &issued); err != nil {
+		t.Fatal(err)
+	}
+	request, _ := http.NewRequest(http.MethodGet, p.origin+"/api/token?service=registry&scope=repository:team/app:pull,push,delete", nil)
+	request.SetBasicAuth(issued.Token.ID, issued.Secret)
+	tokenResponse, err := p.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tokenResponse.Body.Close()
+	var bearer struct {
+		Token string `json:"token"`
+		Scope string `json:"scope"`
+	}
+	if err := json.NewDecoder(tokenResponse.Body).Decode(&bearer); err != nil {
+		t.Fatal(err)
+	}
+	if bearer.Scope != "repository:team/app:pull" {
+		t.Fatalf("delegation expanded account or restriction grants: %s", bearer.Scope)
+	}
+	request, _ = http.NewRequest(http.MethodGet, p.origin+"/api/token?service=registry&scope=repository:team/private:pull", nil)
+	request.SetBasicAuth(issued.Token.ID, issued.Secret)
+	denied, err := p.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied.Body.Close()
+	if denied.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("ordered deny bypassed: %d", denied.StatusCode)
+	}
+	browser.DeleteJSON("/personal-access-tokens/" + issued.Token.ID).AssertRedirect("/personal-access-tokens")
+	request, _ = http.NewRequest(http.MethodGet, p.origin+"/api/token?service=registry", nil)
+	request.SetBasicAuth(issued.Token.ID, issued.Secret)
+	revoked, err := p.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked.Body.Close()
+	if revoked.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked PAT still accepted: %d", revoked.StatusCode)
+	}
+	request, _ = http.NewRequest(http.MethodGet, p.origin+"/v2/team/app/manifests/latest", nil)
+	request.Header.Set("Authorization", "Bearer "+bearer.Token)
+	revokedBearer, err := p.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer revokedBearer.Body.Close()
+	body, _ := io.ReadAll(revokedBearer.Body)
+	if revokedBearer.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked parent still authorized bearer: %d %s", revokedBearer.StatusCode, body)
+	}
+}
+
+func TestPATExpiryAndRestrictionValidation(t *testing.T) {
+	client := tests.New(t)
+	user := client.Create(factories.User)
+	browser := client.ActingAs(&user).WithSession(map[string]any{
+		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(client.Context()).Unix(),
+	})
+	for _, expiry := range []any{nil, "", "not-a-date", date.Now(client.Context()).Format(time.RFC3339), date.Now(client.Context()).Add(366 * 24 * time.Hour).Format(time.RFC3339)} {
+		browser.PostJSON("/personal-access-tokens", map[string]any{
+			"name": "invalid expiry", "mode": "inherit", "expires_at": expiry,
+		}).AssertUnprocessable().AssertInvalid("expires_at")
+	}
+	for _, rules := range []any{nil,
+		[]map[string]any{{"expression": "password == 'secret'", "actions": []string{"pull"}}},
+		[]map[string]any{{"expression": "true", "actions": []string{"admin"}}},
+		[]map[string]any{{"expression": `glob("broken/{", resource_name)`, "actions": []string{"pull"}}},
+	} {
+		browser.PostJSON("/personal-access-tokens", map[string]any{
+			"name": "invalid restrictions", "mode": "restricted", "rules": rules,
+		}).AssertUnprocessable().AssertInvalid("rules")
+	}
+	browser.PostJSON("/personal-access-tokens", map[string]any{
+		"name": "ambiguous", "mode": "inherit", "rules": []map[string]any{{"expression": "true", "actions": []string{"pull"}}},
+	}).AssertUnprocessable().AssertInvalid("rules")
+	browser.PostJSON("/personal-access-tokens", map[string]any{"mode": "anything"}).
+		AssertUnprocessable().AssertInvalid("name", "mode")
+	client.AssertDatabaseCount("registry_personal_access_tokens", 0)
+	browser.PostJSON("/personal-access-tokens", map[string]any{
+		"name": "maximum expiry", "mode": "restricted", "rules": []any{},
+		"expires_at": date.Now(client.Context()).Add(365 * 24 * time.Hour).UTC().Format(time.RFC3339),
+	}).AssertCreated().AssertJSONPath("token.rules", []any{})
+	other := client.Create(factories.User)
+	browser.WithSession(map[string]any{"opaque_confirmed_user": other.ID}).
+		PostJSON("/personal-access-tokens", map[string]any{"name": "wrong identity", "mode": "inherit"}).AssertForbidden()
+}
+
+func TestPATDefaultLifetimeAndConfirmationExpiry(t *testing.T) {
+	client := tests.New(t, laraveltest.Env(map[string]string{"AUTH_PAT_LIFETIME": "24h"}))
+	user := client.Create(factories.User)
+	browser := client.ActingAs(&user).WithSession(map[string]any{
+		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(client.Context()).Unix(),
+	})
+	browser.PostJSON("/personal-access-tokens", map[string]any{"name": "one day", "mode": "inherit"}).
+		AssertCreated().AssertJSONPath("token.expires_at", date.Now(client.Context()).Add(24*time.Hour).Unix())
+	browser.Travel(5*time.Minute).PostJSON("/personal-access-tokens", map[string]any{"name": "stale", "mode": "inherit"}).AssertForbidden()
+	browser.Get("/personal-access-tokens").AssertOK().AssertInertia("PersonalAccessTokens/Index").
+		AssertProp("freshAuthentication", false).AssertProp("tokens.0.name", "one day")
+	browser.PutJSON(fmt.Sprintf("/users/%d/authorization-rules", user.ID), map[string]any{"rules": []any{}}).AssertForbidden()
+	browser.PutJSON(fmt.Sprintf("/users/%d/groups", user.ID), map[string]any{"groups": []any{}}).AssertForbidden()
+}
+
+func TestOwnersCanIssueAndInspectExpiringPATsWithoutRedisplayingSecrets(t *testing.T) {
+	client := tests.New(t)
+	user := client.Create(factories.User)
+	browser := client.ActingAs(&user).WithSession(map[string]any{
+		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(client.Context()).Unix(),
+	})
+	response := browser.PostJSON("/personal-access-tokens", map[string]any{"name": "automation", "mode": "inherit"}).
+		AssertCreated().AssertHeader("Cache-Control", "no-store").AssertJSONPath("token.name", "automation").
+		AssertJSONPath("token.mode", "inherit").
+		AssertJSONPath("token.expires_at", date.Now(client.Context()).Add(90*24*time.Hour).Unix())
+	var issued struct {
+		Token struct {
+			ID string `json:"id"`
+		} `json:"token"`
+		Secret string `json:"secret"`
+	}
+	if err := json.Unmarshal([]byte(response.Body), &issued); err != nil {
+		t.Fatal(err)
+	}
+	if len(issued.Secret) != 43 {
+		t.Fatal("expected a 256-bit secret at issuance")
+	}
+	stored, err := model.Find[models.RegistryPersonalAccessToken](client.Context(), issued.Token.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier := sha256.Sum256([]byte(issued.Secret))
+	if string(stored.SecretHash) != string(verifier[:]) || strings.Contains(stored.RestrictionRules, issued.Secret) {
+		t.Fatal("PAT must persist only the one-way secret verifier")
+	}
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor": fmt.Sprint(user.ID), "target": issued.Token.ID, "event": "pat.created", "outcome": "success",
+	})
+	inspection := browser.GetJSON("/personal-access-tokens/"+issued.Token.ID).AssertOK().
+		AssertJSONPath("name", "automation")
+	if strings.Contains(inspection.Body, issued.Secret) || strings.Contains(inspection.Body, "secret_hash") {
+		t.Fatal("inspection leaked a reusable secret or verifier")
+	}
+	other := client.Create(factories.User)
+	client.NewBrowser().ActingAs(&other).GetJSON("/personal-access-tokens/" + issued.Token.ID).AssertNotFound()
+	client.NewBrowser().ActingAs(&other).DeleteJSON("/personal-access-tokens/" + issued.Token.ID).AssertNotFound()
+	browser.DeleteJSON("/personal-access-tokens/" + issued.Token.ID).AssertRedirect("/personal-access-tokens")
+	browser.GetJSON("/personal-access-tokens/"+issued.Token.ID).AssertOK().
+		AssertJSONPath("revoked_at", date.Now(client.Context()).Unix())
+	events, err := model.Query[models.SecurityAuditEvent]().Get(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), issued.Secret) {
+		t.Fatal("audit exposed reusable PAT secret")
+	}
+}
+
+func TestExpiredPATCannotIssueRegistryCredentials(t *testing.T) {
+	p := newHTTPSApplicationWithEnv(t, map[string]string{"AUTH_PAT_LIFETIME": "1h"})
+	user := p.clock.Create(factories.User)
+	browser := p.clock.ActingAs(&user).WithSession(map[string]any{
+		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(p.clock.Context()).Unix(),
+	})
+	response := browser.PostJSON("/personal-access-tokens", map[string]any{"name": "one hour", "mode": "inherit"}).AssertCreated()
+	var issued struct {
+		Token struct {
+			ID string `json:"id"`
+		} `json:"token"`
+		Secret string `json:"secret"`
+	}
+	if err := json.Unmarshal([]byte(response.Body), &issued); err != nil {
+		t.Fatal(err)
+	}
+	p.clock.Travel(time.Hour)
+	request, _ := http.NewRequest(http.MethodGet, p.origin+"/api/token?service=registry", nil)
+	request.SetBasicAuth(issued.Token.ID, issued.Secret)
+	result, err := p.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.Body.Close()
+	if result.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expired PAT accepted: %d", result.StatusCode)
+	}
+}

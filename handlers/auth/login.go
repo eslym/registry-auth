@@ -3,6 +3,7 @@ package auth
 import (
 	"app/actions"
 	"go.laravel.com/auth"
+	"go.laravel.com/date"
 	"go.laravel.com/inertia"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
@@ -40,6 +41,8 @@ func FinishLogin(r *web.Request) *web.Response {
 	if err := auth.Login(r, user, false); err != nil {
 		return web.Fail(err)
 	}
+	r.Session().Put("opaque_confirmed_user", user.ID)
+	r.Session().Put("opaque_confirmed_at", date.Now(r).Unix())
 	inertia.ClearHistory(r)
 	inertia.Flash(r, "notification", "Signed in successfully.")
 	return web.Redirect("/dashboard")

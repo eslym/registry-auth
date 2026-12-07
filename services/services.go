@@ -17,12 +17,14 @@ type Services struct {
 	Registry           *registry.Lease
 	InvitationLifetime time.Duration
 	OpaqueServerKey    string
+	PATLifetime        time.Duration
 }
 
 func New(env *config.Env, app *laravel.App) Services {
 	return Services{
 		InvitationLifetime: env.Value("AUTH_ENROLLMENT_LIFETIME", 24*time.Hour, time.ParseDuration),
 		OpaqueServerKey:    env.String("AUTH_OPAQUE_SERVER_SETUP", ""),
+		PATLifetime:        env.Value("AUTH_PAT_LIFETIME", 90*24*time.Hour, time.ParseDuration),
 		RegistryConfig: registry.Config{
 			Storage:     env.String("REGISTRY_STORAGE", "filesystem"),
 			StoragePath: env.String("REGISTRY_STORAGE_PATH", ""),
@@ -43,6 +45,9 @@ func (s *Services) Start(ctx context.Context) (io.Closer, error) {
 	}
 	if _, err := opaqueauth.NewServer(s.OpaqueServerKey); err != nil {
 		return nil, errors.New("AUTH_OPAQUE_SERVER_SETUP is malformed or invalid")
+	}
+	if s.PATLifetime <= 0 || s.PATLifetime > 365*24*time.Hour {
+		return nil, errors.New("AUTH_PAT_LIFETIME must be positive and no greater than one year")
 	}
 	lease, err := registry.Acquire(ctx, s.RegistryConfig)
 	if err != nil {

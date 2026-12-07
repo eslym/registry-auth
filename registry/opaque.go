@@ -2,6 +2,7 @@ package registry
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -62,6 +63,7 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 		Select("registry_access_tokens.verifier", "registry_access_tokens.subject", "registry_access_tokens.service", "registry_access_tokens.expires_at",
 			"registry_access_tokens.scope_ceiling", "registry_personal_access_tokens.scope_ceiling as parent_scope_ceiling",
 			"registry_personal_access_tokens.expires_at as parent_expires_at", "registry_personal_access_tokens.revoked_at as parent_revoked_at",
+			"registry_personal_access_tokens.mode as parent_mode", "registry_personal_access_tokens.restriction_rules as parent_restriction_rules",
 			"users.id as user_id", "users.name as user_name").
 		WhereEq("registry_access_tokens.verifier", sum[:]).WhereEq("users.disabled", false).Limit(1).Get[models.RegistryAuthorizationRecord](ctx)
 	if err != nil {
@@ -71,6 +73,10 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 		return fail("invalid_token")
 	}
 	record := records[0]
+	var restrictions []AuthorizationRule
+	if err := json.Unmarshal([]byte(record.ParentRestrictionRules), &restrictions); err != nil {
+		return fail("invalid_token")
+	}
 	if record.Service != c.service {
 		return fail("invalid_token")
 	}
@@ -94,7 +100,7 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 		if err != nil {
 			return fail("authorization database unavailable")
 		}
-		effective, err := EvaluateAccount(rules, groups, AuthorizationContext{
+		effective, err := EvaluatePAT(rules, groups, record.ParentMode, restrictions, AuthorizationContext{
 			Principal:  Principal{ID: fmt.Sprint(record.UserID), Name: record.UserName, Email: record.Subject, Groups: names},
 			Resource:   Resource{Type: requested.Resource.Type, Name: requested.Resource.Name},
 			Credential: Credential{Kind: "pat"},

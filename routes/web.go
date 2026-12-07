@@ -12,6 +12,7 @@ import (
 	authhandlers "app/handlers/auth"
 	"app/handlers/dashboard"
 	"app/handlers/groups"
+	"app/handlers/personalaccesstokens"
 	"app/handlers/users"
 	"app/handlers/welcome"
 	appmiddleware "app/middleware"
@@ -30,6 +31,14 @@ func Web(route *routing.Router, cfg *config.Config) {
 	route.Middleware(appmiddleware.BrowserAuthHeaders{}, auth.Authenticate{}).Group(func(route *routing.Router) {
 		route.Get("/dashboard", dashboard.Show).Name("dashboard")
 		route.Post("/logout", authhandlers.Logout)
+		route.Middleware(middleware.ThrottlePerMinute(30).WithBucket("credential-confirmation")).Group(func(route *routing.Router) {
+			route.Post("/credential-confirmation-requests", authhandlers.StartCredentialConfirmation).Limits(web.Limits{Body: 4096})
+			route.Post("/credential-confirmation", authhandlers.ConfirmCredential).Limits(web.Limits{Body: 4096})
+		})
+		route.Post("/personal-access-tokens", personalaccesstokens.Store)
+		route.Get("/personal-access-tokens", personalaccesstokens.Index)
+		route.Get("/personal-access-tokens/{pat}", personalaccesstokens.Show)
+		route.Delete("/personal-access-tokens/{pat}", personalaccesstokens.Destroy)
 		route.Get("/users", users.Index)
 		route.Post("/users", users.Store)
 		route.Put("/users/{user}", users.Update)
