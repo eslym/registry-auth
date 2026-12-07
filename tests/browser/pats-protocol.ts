@@ -137,15 +137,62 @@ try {
     const wrongStart = opaque.client.startLogin({ password: wrongPassword });
     const wrongChallenge = await post('/password-change-requests', { value: wrongStart.startLoginRequest });
     assert.equal(wrongChallenge.status(), 200, 'the current-credential challenge does not reveal password validity');
+    const wrongLoginChallenge = await wrongChallenge.json();
     assert.ok(
         !opaque.client.finishLogin({
             password: wrongPassword,
             clientLoginState: wrongStart.clientLoginState,
-            loginResponse: (await wrongChallenge.json()).value,
+            loginResponse: wrongLoginChallenge.value,
             keyStretching,
         }),
         'an incorrect current password cannot complete the password-change proof',
     );
+    const rejectedReplacement = opaque.client.startRegistration({ password: 'rejected replacement password' });
+    const rejectedRegistrationChallenge = await post('/password-change-registration-requests', {
+        value: rejectedReplacement.registrationRequest,
+    });
+    assert.equal(rejectedRegistrationChallenge.status(), 200, await rejectedRegistrationChallenge.text());
+    const rejectedRegistrationRecord = opaque.client.finishRegistration({
+        password: 'rejected replacement password',
+        clientRegistrationState: rejectedReplacement.clientRegistrationState,
+        registrationResponse: (await rejectedRegistrationChallenge.json()).value,
+        keyStretching,
+    }).registrationRecord;
+    const rejectedChange = await post('/password-change', {
+        tx: wrongLoginChallenge.tx,
+        value: 'invalid-current-credential-proof',
+        registration_record: rejectedRegistrationRecord,
+    });
+    assert.equal(rejectedChange.status(), 422, 'the server rejects a failed current-credential proof');
+    const rejectedAudit = await browser.get('/audit');
+    assert.equal(rejectedAudit.status(), 200, 'failed password-change outcomes are visible in the audit');
+    const rejectedAuditText = await rejectedAudit.text();
+    const auditPage = JSON.parse(
+        rejectedAuditText.match(/<script data-page="app" type="application\/json">(.*?)<\/script>/s)![1],
+    );
+    assert.ok(
+        auditPage.props.events.some(
+            (event: { actor: string; target: string; event: string; outcome: string }) =>
+                event.actor === 'browser' &&
+                event.target === String(auditPage.props.auth.user.id) &&
+                event.event === 'password.changed' &&
+                event.outcome === 'rejected',
+        ),
+        'a failed current-credential proof adds an audit row for browser actor, account target, password-change event, and rejected outcome',
+    );
+    for (const secret of [
+        wrongPassword,
+        wrongStart.clientLoginState,
+        wrongLoginChallenge.tx,
+        'rejected replacement password',
+        rejectedRegistrationRecord,
+        'invalid-current-credential-proof',
+    ]) {
+        assert.ok(
+            !rejectedAuditText.includes(secret),
+            'the failed password-change audit contains no credentials or protocol messages',
+        );
+    }
     assert.equal((await login(password))?.status(), 200, 'failed verification leaves the existing credential usable');
     const otherSession = await request.newContext({
         baseURL: process.env.TEST_ORIGIN!,
