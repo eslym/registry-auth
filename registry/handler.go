@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/distribution/distribution/v3/configuration"
 	"github.com/distribution/distribution/v3/registry/auth"
@@ -38,21 +39,25 @@ func init() {
 }
 
 type Config struct {
-	Storage     string
-	StoragePath string
-	S3Bucket    string
-	S3Region    string
-	S3Endpoint  string
-	S3AccessKey string
-	S3SecretKey string
-	HTTPSecret  string
-	ExternalURL string
-	DatabaseURL string
+	Storage       string
+	StoragePath   string
+	S3Bucket      string
+	S3Region      string
+	S3Endpoint    string
+	S3AccessKey   string
+	S3SecretKey   string
+	HTTPSecret    string
+	ExternalURL   string
+	DatabaseURL   string
+	TokenLifetime time.Duration
 }
 
 func (c Config) Validate() error {
 	if len(c.HTTPSecret) < 32 {
 		return fmt.Errorf("registry HTTP secret must contain at least 32 bytes")
+	}
+	if c.TokenLifetime <= 0 {
+		return fmt.Errorf("registry access-token lifetime must be positive")
 	}
 	if err := ValidatePublicOrigin(c.ExternalURL); err != nil {
 		return err
@@ -106,11 +111,12 @@ func ValidatePublicOrigin(origin string) error {
 }
 
 type Handler struct {
-	app      *handlers.App
-	tokenDB  *db.DB
-	requests sync.RWMutex
-	closed   bool
-	cancel   context.CancelFunc
+	app           *handlers.App
+	tokenDB       *db.DB
+	tokenLifetime time.Duration
+	requests      sync.RWMutex
+	closed        bool
+	cancel        context.CancelFunc
 }
 
 var owner struct {
@@ -222,7 +228,7 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 		"controller": &opaqueController{db: pool, realm: realm, service: TokenService},
 	}}
 	app := handlers.NewApp(appCtx, config)
-	return &Handler{app: app, tokenDB: pool, cancel: cancel}, nil
+	return &Handler{app: app, tokenDB: pool, tokenLifetime: c.TokenLifetime, cancel: cancel}, nil
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {

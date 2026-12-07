@@ -81,6 +81,31 @@ func TestRegistryTokenExpiryUsesApplicationClockOverHTTPS(t *testing.T) {
 	}
 }
 
+func TestRegistryTokenLifetimeIsConfigurable(t *testing.T) {
+	app := newHTTPSApplicationWithEnv(t, map[string]string{"REGISTRY_ACCESS_TOKEN_LIFETIME": "2m"})
+	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	app.clock.TravelTo(now)
+	seedPATFixture(t, app.databasePath, "configured-lifetime", "secret", "subject", "repository:fixture:pull", now.Add(time.Hour))
+
+	request, _ := http.NewRequest(http.MethodGet, app.origin+"/api/token?service=registry&scope=repository:fixture:pull", nil)
+	request.SetBasicAuth("configured-lifetime", "secret")
+	response, err := app.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+
+	var issued struct {
+		ExpiresIn int `json:"expires_in"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&issued); err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || issued.ExpiresIn != 120 {
+		t.Fatalf("configured bearer lifetime was not applied: status=%d expires_in=%d", response.StatusCode, issued.ExpiresIn)
+	}
+}
+
 func TestRegistryProcessReloadAndShutdown(t *testing.T) {
 	process := newRegistryProcess(t)
 	seedPATFixture(t, filepath.Join(process.root, "app.sqlite"), "process-pat", "never-log-this-pat", "subject", "repository:fixture:pull", time.Now().Add(time.Hour))
@@ -134,6 +159,7 @@ func TestRegistryStartupRejectsInvalidStorageSettings(t *testing.T) {
 		{"unknown backend", []string{"REGISTRY_STORAGE=unknown"}, "storage must be filesystem or s3"},
 		{"short HTTP secret", []string{"REGISTRY_HTTP_SECRET=short"}, "secret must contain at least 32 bytes"},
 		{"unsafe public origin", []string{"APP_PUBLIC_ORIGIN=http://registry.example.test"}, "HTTPS except for loopback development origins"},
+		{"invalid access-token lifetime", []string{"REGISTRY_ACCESS_TOKEN_LIFETIME=0s"}, "access-token lifetime must be positive"},
 		{"incomplete S3", []string{"REGISTRY_STORAGE=s3", "REGISTRY_S3_BUCKET=", "REGISTRY_S3_REGION="}, "S3 bucket and region are required"},
 		{"unsafe S3 endpoint", []string{"REGISTRY_STORAGE=s3", "REGISTRY_S3_BUCKET=fixture", "REGISTRY_S3_REGION=us-east-1", "REGISTRY_S3_ENDPOINT=http://example.com"}, "S3 endpoint must be an HTTPS URL"},
 		{"incomplete S3 credentials", []string{"REGISTRY_STORAGE=s3", "REGISTRY_S3_BUCKET=fixture", "REGISTRY_S3_REGION=us-east-1", "REGISTRY_S3_ACCESS_KEY=only-one", "REGISTRY_S3_SECRET_KEY="}, "keys must be provided together"},

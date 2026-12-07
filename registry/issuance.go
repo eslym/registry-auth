@@ -41,10 +41,10 @@ func (h *Handler) IssueToken(ctx context.Context, parentID, password string, sco
 	if err != nil {
 		return TokenResponse{}, ErrInvalidScope
 	}
-	return issueToken(h.tokenDB.Context(ctx), parentID, password, requested)
+	return issueToken(h.tokenDB.Context(ctx), parentID, password, requested, h.tokenLifetime)
 }
 
-func issueToken(ctx context.Context, parentID, password string, requested []Scope) (TokenResponse, error) {
+func issueToken(ctx context.Context, parentID, password string, requested []Scope, lifetime time.Duration) (TokenResponse, error) {
 	now := date.Now(ctx)
 	sum := sha256.Sum256([]byte(password))
 	parent, err := model.Query[models.RegistryPersonalAccessToken]().
@@ -91,7 +91,7 @@ func issueToken(ctx context.Context, parentID, password string, requested []Scop
 	}
 	token := base64.RawURLEncoding.EncodeToString(secret[:])
 	verifier := sha256.Sum256([]byte(token))
-	tokenExpiry := now.Add(5 * time.Minute)
+	tokenExpiry := now.Add(lifetime)
 	if parentExpiry := time.Unix(parent.ExpiresAt, 0); parentExpiry.Before(tokenExpiry) {
 		tokenExpiry = parentExpiry
 	}

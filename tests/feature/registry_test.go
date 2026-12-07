@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -574,7 +575,7 @@ localhost:%d {
 		}
 	})
 
-	runDockerProtocol(t, databasePath, port)
+	runDockerProtocol(t, databasePath, port, 0)
 
 	verifier := sha256.Sum256([]byte(tokenResponse.Token))
 	fixtureUpdate(t, fixtureDB, "registry_access_tokens", "verifier", verifier[:], db.Values{"service": "other"})
@@ -698,7 +699,46 @@ type tokenResponseFixture struct {
 	Scope string `json:"scope"`
 }
 
-func runDockerProtocol(t *testing.T, databasePath string, port int) {
+func TestDockerRenewsExpiredPATBearerOverHTTPS(t *testing.T) {
+	process := newRegistryProcess(t)
+	process.env = append(process.env, "REGISTRY_ACCESS_TOKEN_LIFETIME=1s")
+	seedPATFixture(t, filepath.Join(process.root, "app.sqlite"), "docker-pat", "docker-secret", "renewal-user",
+		"repository:docker-fixture:pull,push", time.Now().Add(time.Hour))
+	process.start()
+	process.waitHealthy()
+	databasePath := filepath.Join(process.root, "app.sqlite")
+	runDockerProtocol(t, databasePath, mustOriginPort(t, process.origin), 2*time.Second)
+	database := openRegistryFixture(t, databasePath)
+	issued, err := model.Query[models.RegistryAccessToken]().WhereEq("subject", "renewal-user").Count(database.Context(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issued < 2 {
+		t.Fatalf("Docker did not obtain a fresh bearer after expiry: issued=%d", issued)
+	}
+	if strings.Contains(process.logs(), "docker-secret") {
+		t.Fatal("operational logs leaked the PAT secret")
+	}
+}
+
+func mustOriginPort(t *testing.T, origin string) int {
+	t.Helper()
+	u, err := url.Parse(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, port, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	number, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return number
+}
+
+func runDockerProtocol(t *testing.T, databasePath string, port int, waitAfterLogin time.Duration) {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Log("Docker protocol validation skipped: docker CLI is unavailable")
@@ -723,6 +763,9 @@ func runDockerProtocol(t *testing.T, databasePath string, port int) {
 	login.Stdin = strings.NewReader("docker-secret")
 	if output, err := login.CombinedOutput(); err != nil {
 		t.Fatalf("docker login failed: %v\n%s", err, output)
+	}
+	if waitAfterLogin > 0 {
+		time.Sleep(waitAfterLogin)
 	}
 	var rootfs bytes.Buffer
 	archive := tar.NewWriter(&rootfs)

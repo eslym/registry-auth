@@ -19,6 +19,9 @@ registry.example.com {
   back it up with the database, and never rotate it casually: changing or losing
   it invalidates existing browser enrollments.
 - `REGISTRY_HTTP_SECRET`: stable secret of at least 32 bytes
+- `REGISTRY_ACCESS_TOKEN_LIFETIME=5m`: lifetime of issued opaque registry
+  access tokens. Tokens are bounded by the parent PAT's expiry and must be
+  renewed with the PAT; no refresh credential is issued or accepted.
 - `REGISTRY_STORAGE=filesystem` (default) or `s3`
 - Filesystem: `REGISTRY_STORAGE_PATH=/var/lib/registry-auth/content`
 - S3: `REGISTRY_S3_BUCKET` and `REGISTRY_S3_REGION`; optionally paired
