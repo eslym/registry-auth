@@ -322,6 +322,39 @@ localhost:%d {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// A permission added after issuance can be used by a newly issued bearer,
+	// but must not expand the ceiling of the existing pull-only bearer.
+	if _, err := policyUpdate.Update(fixtureDB.Context(t.Context()), db.Values{"actions": `["pull","push"]`}); err != nil {
+		t.Fatal(err)
+	}
+	oldPushRequest, _ := http.NewRequest(http.MethodPut, resourceURL, strings.NewReader("manifest"))
+	oldPushRequest.Header.Set("Authorization", "Bearer "+tokenResponse.Token)
+	response, err = client.Do(oldPushRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized || !strings.Contains(response.Header.Get("WWW-Authenticate"), `error="insufficient_scope"`) {
+		t.Fatalf("existing bearer gained newly added push authority: status=%d header=%q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
+	}
+	fixtureUpdate(t, fixtureDB, "registry_personal_access_tokens", "id", "fixture-pat", db.Values{"scope_ceiling": "repository:fixture:pull,push"})
+	pushTokenRequest, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("https://localhost:%d/api/token?service=registry&scope=repository:fixture:push", port), nil)
+	pushTokenRequest.SetBasicAuth("fixture-pat", "fixture-secret")
+	response, err = client.Do(pushTokenRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expandedBearer struct {
+		Token string `json:"token"`
+		Scope string `json:"scope"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&expandedBearer); err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || expandedBearer.Token == "" || expandedBearer.Scope != "repository:fixture:push" {
+		t.Fatalf("new bearer could not obtain newly granted push authority: status=%d scope=%q", response.StatusCode, expandedBearer.Scope)
+	}
 	response = requestToken(fmt.Sprintf("https://localhost:%d/v2/other/manifests/latest", port), "Bearer "+tokenResponse.Token)
 	if response.StatusCode != http.StatusUnauthorized || !strings.Contains(response.Header.Get("WWW-Authenticate"), `error="insufficient_scope"`) {
 		t.Fatalf("resource outside issued scope was not rejected with a client challenge: status=%d header=%q", response.StatusCode, response.Header.Get("WWW-Authenticate"))
@@ -343,6 +376,18 @@ localhost:%d {
 		t.Fatalf("existing bearer retained a scope removed from its PAT: status=%d", response.StatusCode)
 	}
 	response.Body.Close()
+	fixtureUpdate(t, fixtureDB, "registry_personal_access_tokens", "id", "fixture-pat", db.Values{"scope_ceiling": "repository:fixture:pull"})
+	fixtureUpdate(t, fixtureDB, "registry_personal_access_tokens", "id", "fixture-pat", db.Values{
+		"mode": "restricted", "restriction_rules": `[{"expression":"false","actions":[]}]`,
+	})
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("existing bearer retained authority after PAT restriction reduction: status=%d", response.StatusCode)
+	}
+	fixtureUpdate(t, fixtureDB, "registry_personal_access_tokens", "id", "fixture-pat", db.Values{
+		"mode": "inherit", "restriction_rules": "[]",
+	})
 	fixtureUpdate(t, fixtureDB, "registry_personal_access_tokens", "id", "fixture-pat", db.Values{"scope_ceiling": "repository:fixture:pull"})
 	response = requestToken(resourceURL, "Bearer malformed token")
 	if response.StatusCode != http.StatusUnauthorized || !strings.Contains(response.Header.Get("WWW-Authenticate"), `error="invalid_token"`) {
@@ -591,6 +636,13 @@ localhost:%d {
 		t.Fatal("restored service-bound bearer was not accepted")
 	}
 	response.Body.Close()
+
+	fixtureUpdate(t, fixtureDB, "registry_personal_access_tokens", "id", "fixture-pat", db.Values{"expires_at": time.Now().Add(-time.Minute).Unix()})
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("existing bearer remained valid after parent PAT expiry: status=%d", response.StatusCode)
+	}
 
 	fixtureUpdate(t, fixtureDB, "registry_access_tokens", "verifier", verifier[:], db.Values{"expires_at": time.Now().Add(-time.Second).Unix()})
 	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
