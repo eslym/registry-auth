@@ -170,6 +170,7 @@ func TestPATDefaultLifetimeAndConfirmationExpiry(t *testing.T) {
 
 func TestOwnersCanIssueAndInspectExpiringPATsWithoutRedisplayingSecrets(t *testing.T) {
 	client := tests.New(t)
+	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 	user := client.Create(factories.User)
 	browser := client.ActingAs(&user).WithSession(map[string]any{
 		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(client.Context()).Unix(),
@@ -228,6 +229,12 @@ func TestOwnersCanIssueAndInspectExpiringPATsWithoutRedisplayingSecrets(t *testi
 	}
 	if strings.Contains(string(encoded), issued.Secret) {
 		t.Fatal("audit exposed reusable PAT secret")
+	}
+	auditPage := client.ActingAs(&admin).Get("/audit").AssertOK().AssertInertia("Audit/Index")
+	if strings.Contains(auditPage.Body, issued.Secret) ||
+		!strings.Contains(auditPage.Body, "pat.created") ||
+		!strings.Contains(auditPage.Body, "pat.revoked") {
+		t.Fatal("administrator audit history omitted PAT events or exposed the reusable PAT secret")
 	}
 }
 
