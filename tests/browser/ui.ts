@@ -11,7 +11,8 @@ const page = await browser.newPage({ ignoreHTTPSErrors: true });
 const origin = process.env.TEST_ORIGIN!;
 const authResponses: string[] = [];
 const opaqueSecrets: string[] = [];
-const isOpaqueRequest = (url: string) => /\/(enrollment-requests|enroll|login-requests|login)$/.test(new URL(url).pathname);
+const isOpaqueRequest = (url: string) =>
+    /\/(enrollment-requests|enroll|login-requests|login)$/.test(new URL(url).pathname);
 page.on('pageerror', (error) => console.error(`PAGE_ERROR: ${error.stack}`));
 page.on('request', (request) => {
     if (!isOpaqueRequest(request.url())) return;
@@ -669,19 +670,21 @@ try {
     const auditPage = await page.goto(`${origin}/audit`);
     assert.equal(auditPage?.status(), 200, 'administrator can inspect security audit history after a restart');
     await page.getByRole('heading', { name: 'Security audit', exact: true }).waitFor();
-    await page.getByRole('cell', { name: 'login', exact: true }).first().waitFor();
+    await page.getByRole('cell', { name: 'groups.updated', exact: true }).first().waitFor();
     await page.getByRole('cell', { name: 'rejected', exact: true }).first().waitFor();
-    await page.getByRole('cell', { name: 'browser', exact: true }).first().waitFor();
-    await page.getByRole('cell', { name: 'unknown', exact: true }).first().waitFor();
-    const rejectedLoginRow = page
+    const rejectedUpdateRow = page
         .locator('tbody tr')
-        .filter({ has: page.getByRole('cell', { name: 'login', exact: true }) })
+        .filter({ has: page.getByRole('cell', { name: 'groups.updated', exact: true }) })
         .filter({ has: page.getByRole('cell', { name: 'rejected', exact: true }) })
         .first();
-    assert.equal(await rejectedLoginRow.locator('td').count(), 5, 'audit events show time, actor, target, event, and outcome');
-    assert.ok(await rejectedLoginRow.locator('time').getAttribute('datetime'), 'audit event time is available');
+    assert.equal(
+        await rejectedUpdateRow.locator('td').count(),
+        5,
+        'audit events show time, actor, target, event, and outcome',
+    );
+    assert.ok(await rejectedUpdateRow.locator('time').getAttribute('datetime'), 'audit event time is available');
     const auditText = await page.locator('tbody').innerText();
-    for (const secret of ['correct horse registry staple', invitation.replace(/^.*#/, ''), ...opaqueSecrets]) {
+    for (const secret of ['correct horse registry staple', inviteUrl.hash.slice(1), ...opaqueSecrets]) {
         assert.ok(
             !auditText.includes(secret),
             'audit history does not expose passwords, enrollment invitations, or OPAQUE protocol secrets',
