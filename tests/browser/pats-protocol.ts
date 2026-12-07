@@ -61,7 +61,30 @@ try {
     const credential = await issued.json();
     assert.equal(credential.secret.length, 43);
     const inspectionPath = `/personal-access-tokens/${credential.token.id}`;
+    const restrictions = [
+        { expression: 'resource_name == "team/private"', actions: [] },
+        { expression: 'true', actions: ['pull'] },
+    ];
+    const restrictedIssued = await post('/personal-access-tokens', {
+        name: 'durable restrictions',
+        mode: 'restricted',
+        rules: restrictions,
+    });
+    assert.equal(restrictedIssued.status(), 201, await restrictedIssued.text());
+    const restrictedCredential = await restrictedIssued.json();
     await checkpoint('PAT_READY');
+    const restrictedInspection = await browser.get(`/personal-access-tokens/${restrictedCredential.token.id}`, {
+        headers: await headers(),
+    });
+    assert.equal(restrictedInspection.status(), 200);
+    const durableRestrictions = await restrictedInspection.json();
+    assert.equal(durableRestrictions.mode, 'restricted');
+    assert.deepEqual(
+        durableRestrictions.rules,
+        restrictions,
+        'restriction order and deny grants persist across restart',
+    );
+    assert.ok(!(await restrictedInspection.text()).includes(restrictedCredential.secret));
     const inspected = await browser.get(inspectionPath, { headers: await headers() });
     assert.equal(inspected.status(), 200, await inspected.text());
     const safe = await inspected.json();

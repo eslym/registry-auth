@@ -418,6 +418,8 @@ try {
         'ordered memberships are restored for restart persistence coverage',
     );
 
+    await setUserRules([]);
+    await setMemberships([firstGroupId, secondGroupId]);
     await page.goto(`${origin}/groups`);
     const firstGroupCard = page
         .locator('article')
@@ -428,12 +430,14 @@ try {
     assert.equal(await groupRuleEditor.getByRole('heading', { name: 'Priority 2' }).count(), 1);
     await groupRuleEditor.locator('textarea').nth(2).fill('true');
     await groupRuleEditor.locator('textarea').nth(3).fill('push');
-    await groupRuleEditor.getByRole('button', { name: 'Run preview' }).click();
-    await groupRuleEditor.getByRole('status').filter({ hasText: 'First match: rule 1' }).waitFor();
-    assert.match(await groupRuleEditor.getByRole('status').innerText(), /none \(deny\)/);
-    await groupRuleEditor.getByLabel('Resource name').fill('team/edited');
-    assert.equal(await groupRuleEditor.getByRole('status').count(), 0, 'changing preview input clears the old result');
-    await groupRuleEditor.getByLabel('Resource name').fill('team/app');
+    await firstGroupCard.getByLabel('Account').selectOption(String(ordinaryUserId));
+    await firstGroupCard.getByLabel('Resource name').fill('team/app');
+    await firstGroupCard.getByRole('button', { name: 'Run preview' }).click();
+    await firstGroupCard.getByRole('status').filter({ hasText: 'First match: rule 1' }).waitFor();
+    assert.match(await firstGroupCard.getByRole('status').innerText(), /none \(deny\)/);
+    await firstGroupCard.getByLabel('Resource name').fill('team/edited');
+    assert.equal(await firstGroupCard.getByRole('status').count(), 0, 'changing preview input clears the old result');
+    await firstGroupCard.getByLabel('Resource name').fill('team/app');
 
     let releaseStalePreview!: () => void;
     let stalePreviewIntercepted!: () => void;
@@ -448,17 +452,18 @@ try {
             body: JSON.stringify({ matched: true, actions: ['push'], index: 0 }),
         });
     });
-    await groupRuleEditor.getByRole('button', { name: 'Run preview' }).click();
+    await firstGroupCard.getByRole('button', { name: 'Run preview' }).click();
     await stalePreviewRequest;
-    await groupRuleEditor.getByLabel('Resource name').fill('team/changed-during-preview');
+    await firstGroupCard.getByLabel('Resource name').fill('team/changed-during-preview');
     releaseStalePreview();
     await page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/authorization-rules/preview'));
     assert.equal(
-        await groupRuleEditor.getByRole('status').count(),
+        await firstGroupCard.getByRole('status').count(),
         0,
         'stale preview response cannot restore old results',
     );
     await page.unroute('**/authorization-rules/preview');
+    await firstGroupCard.getByLabel('Resource name').fill('team/app');
 
     await groupRuleEditor.locator('textarea').nth(0).fill('resource_type ==');
     await groupRuleEditor.getByRole('button', { name: 'Save rules' }).click();
@@ -469,14 +474,14 @@ try {
         'CEL validation failure is visible',
     );
     await groupRuleEditor.locator('textarea').nth(0).fill('resource_name == "elsewhere"');
-    await groupRuleEditor.getByRole('button', { name: 'Run preview' }).click();
-    await groupRuleEditor.getByRole('status').filter({ hasText: 'First match: rule 2' }).waitFor();
-    assert.match(await groupRuleEditor.getByRole('status').innerText(), /Actions: push/);
+    await firstGroupCard.getByRole('button', { name: 'Run preview' }).click();
+    await firstGroupCard.getByRole('status').filter({ hasText: 'First match: rule 2' }).waitFor();
+    assert.match(await firstGroupCard.getByRole('status').innerText(), /Actions: push/);
 
     await groupRuleEditor.getByRole('button', { name: 'Move rule 2 up' }).click();
-    await groupRuleEditor.getByRole('button', { name: 'Run preview' }).click();
-    await groupRuleEditor.getByRole('status').filter({ hasText: 'First match: rule 1' }).waitFor();
-    assert.match(await groupRuleEditor.getByRole('status').innerText(), /Actions: push/);
+    await firstGroupCard.getByRole('button', { name: 'Run preview' }).click();
+    await firstGroupCard.getByRole('status').filter({ hasText: 'First match: rule 1' }).waitFor();
+    assert.match(await firstGroupCard.getByRole('status').innerText(), /Actions: push/);
     await groupRuleEditor.getByRole('button', { name: 'Remove rule 2' }).click();
     const groupRulesSavedFromUI = page.waitForResponse(
         (response) =>
@@ -510,6 +515,8 @@ try {
             .inputValue(),
         'true',
     );
+    await setUserRules([{ expression: 'resource_name == "elsewhere"', actions: ['delete'] }]);
+    await setMemberships([secondGroupId, firstGroupId]);
 
     await page.getByLabel('Group name').first().fill('browser-temporary');
     const createdGroup = page.waitForResponse(

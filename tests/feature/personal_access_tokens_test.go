@@ -162,7 +162,8 @@ func TestPATDefaultLifetimeAndConfirmationExpiry(t *testing.T) {
 		AssertCreated().AssertJSONPath("token.expires_at", date.Now(client.Context()).Add(24*time.Hour).Unix())
 	browser.Travel(5*time.Minute).PostJSON("/personal-access-tokens", map[string]any{"name": "stale", "mode": "inherit"}).AssertForbidden()
 	browser.Get("/personal-access-tokens").AssertOK().AssertInertia("PersonalAccessTokens/Index").
-		AssertProp("freshAuthentication", false).AssertProp("tokens.0.name", "one day")
+		AssertProp("freshAuthentication", false).AssertProp("tokens.0.name", "one day").
+		AssertProp("maxExpiry", date.Now(client.Context()).Add(365*24*time.Hour).UTC().Format(time.RFC3339))
 	browser.PutJSON(fmt.Sprintf("/users/%d/authorization-rules", user.ID), map[string]any{"rules": []any{}}).AssertForbidden()
 	browser.PutJSON(fmt.Sprintf("/users/%d/groups", user.ID), map[string]any{"groups": []any{}}).AssertForbidden()
 }
@@ -206,8 +207,14 @@ func TestOwnersCanIssueAndInspectExpiringPATsWithoutRedisplayingSecrets(t *testi
 		t.Fatal("inspection leaked a reusable secret or verifier")
 	}
 	other := client.Create(factories.User)
+	client.NewBrowser().ActingAs(&other).Get("/personal-access-tokens").
+		AssertOK().AssertInertia("PersonalAccessTokens/Index").AssertProp("tokens", []any{})
 	client.NewBrowser().ActingAs(&other).GetJSON("/personal-access-tokens/" + issued.Token.ID).AssertNotFound()
 	client.NewBrowser().ActingAs(&other).DeleteJSON("/personal-access-tokens/" + issued.Token.ID).AssertNotFound()
+	index := browser.Get("/personal-access-tokens").AssertOK()
+	if strings.Contains(index.Body, issued.Secret) || strings.Contains(index.Body, "secret_hash") {
+		t.Fatal("token list leaked a reusable secret or verifier")
+	}
 	browser.DeleteJSON("/personal-access-tokens/" + issued.Token.ID).AssertRedirect("/personal-access-tokens")
 	browser.GetJSON("/personal-access-tokens/"+issued.Token.ID).AssertOK().
 		AssertJSONPath("revoked_at", date.Now(client.Context()).Unix())

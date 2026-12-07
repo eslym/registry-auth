@@ -93,6 +93,7 @@ func Index(r *web.Request) *web.Response {
 	}
 	return inertia.Render("PersonalAccessTokens/Index", inertia.Props{
 		"tokens": tokens, "defaultExpiry": date.Now(r).Add(services.From(r).PATLifetime).UTC().Format(time.RFC3339),
+		"maxExpiry":           date.Now(r).Add(365 * 24 * time.Hour).UTC().Format(time.RFC3339),
 		"freshAuthentication": fresh,
 	})
 }

@@ -37,11 +37,24 @@ func TestPATOPAQUEConfirmationAfterUnattendedWebSession(t *testing.T) {
 	})
 }
 
+func TestPATBrowserManagementAfterUnattendedWebSession(t *testing.T) {
+	p := newHTTPSApplication(t)
+	output := p.clock.Command("admin:bootstrap --email=admin@example.test").AssertSuccessful().Stdout
+	runPATScript(t, "pats-ui.ts", p.origin, invitationToken(t, output), false, func() {
+		p.clock.Travel(5 * time.Minute)
+	})
+}
+
 func runPATProtocol(t *testing.T, origin, invitation string, advance bool, checkpoint func()) {
+	t.Helper()
+	runPATScript(t, "pats-protocol.ts", origin, invitation, advance, checkpoint)
+}
+
+func runPATScript(t *testing.T, script, origin, invitation string, advance bool, checkpoint func()) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	command := exec.CommandContext(ctx, "bun", "tests/browser/pats-protocol.ts")
+	command := exec.CommandContext(ctx, "bun", "tests/browser/"+script)
 	command.Dir = "../.."
 	command.Env = append(os.Environ(), "TEST_ORIGIN="+origin, "TEST_INVITATION="+invitation)
 	if advance {
@@ -75,7 +88,7 @@ func runPATProtocol(t *testing.T, origin, invitation string, advance bool, check
 		}
 	}
 	if err := command.Wait(); err != nil || scanner.Err() != nil || !checked {
-		t.Fatalf("PAT protocol: process=%v scan=%v checkpoint=%t\n%s%s", err, scanner.Err(), checked, output.String(), stderr.String())
+		t.Fatalf("PAT script %s: process=%v scan=%v checkpoint=%t\n%s%s", script, err, scanner.Err(), checked, output.String(), stderr.String())
 	}
 	t.Log(output.String())
 }
