@@ -25,6 +25,23 @@ try {
     await page.waitForURL('**/dashboard');
     await page.getByRole('link', { name: 'Personal access tokens', exact: true }).click();
     await page.getByRole('heading', { name: 'Personal access tokens', exact: true }).waitFor();
+    const creationPanel = page.getByRole('region', { name: 'Create a token', exact: true });
+    const lightPanel = await creationPanel.evaluate((element) => getComputedStyle(element).backgroundColor);
+    const lightInput = await page
+        .getByLabel('Token name')
+        .evaluate((element) => getComputedStyle(element).backgroundColor);
+    await page.getByRole('button', { name: 'Use dark theme', exact: true }).click();
+    await page.getByRole('button', { name: 'Use light theme', exact: true }).waitFor();
+    assert.notEqual(
+        await creationPanel.evaluate((element) => getComputedStyle(element).backgroundColor),
+        lightPanel,
+        'token creation panel follows the dark theme',
+    );
+    assert.notEqual(
+        await page.getByLabel('Token name').evaluate((element) => getComputedStyle(element).backgroundColor),
+        lightInput,
+        'token controls follow the dark theme',
+    );
     const defaultExpiry = await page.getByLabel('Expires at', { exact: true }).inputValue();
     const days = (new Date(defaultExpiry).getTime() - Date.now()) / 86400000;
     assert.ok(days > 89 && days <= 90, 'visible default expiry is 90 days');
@@ -72,7 +89,13 @@ try {
     await page.getByRole('heading', { name: 'Personal access tokens', exact: true }).waitFor();
     assert.ok(!(await page.content()).includes(secondSecret), 'browser history cannot recover an issuance secret');
     page.once('dialog', (dialog) => dialog.accept());
+    const revoked = page.waitForResponse(
+        (response) =>
+            response.request().method() === 'DELETE' &&
+            new URL(response.url()).pathname === `/personal-access-tokens/${id}`,
+    );
     await page.getByRole('button', { name: 'Revoke browser automation', exact: true }).click();
+    assert.ok((await revoked).status() < 400, 'revocation completes before checking persisted state');
     const inspected = await page.request.get(`${origin}/personal-access-tokens/${id}`, {
         headers: { Accept: 'application/json' },
     });
@@ -141,9 +164,23 @@ try {
     await ownerPage.getByLabel('Actions', { exact: true }).nth(0).fill('');
     await ownerPage.getByRole('button', { name: 'Add rule', exact: true }).click();
     await ownerPage.getByLabel('CEL expression').nth(1).fill('true');
-    await ownerPage.getByLabel('Actions', { exact: true }).nth(1).fill('pull\npush\ndelete');
+    const restrictionActions = ownerPage.getByLabel('Actions', { exact: true }).nth(1);
+    await restrictionActions.pressSequentially('pull', { delay: 40 });
+    await restrictionActions.press('Enter');
+    assert.equal(await restrictionActions.inputValue(), 'pull\n', 'Enter preserves a new action line while editing');
+    await restrictionActions.pressSequentially('delete', { delay: 40 });
+    await restrictionActions.press('Home');
+    await restrictionActions.press('Enter');
+    await restrictionActions.press('ArrowUp');
+    await restrictionActions.pressSequentially('  push', { delay: 40 });
+    assert.equal(
+        await restrictionActions.inputValue(),
+        'pull\n  push\ndelete',
+        'editing a middle action preserves raw whitespace and caret position',
+    );
     await ownerPage.getByRole('button', { name: 'Move rule 2 up', exact: true }).click();
     assert.equal(await ownerPage.getByLabel('CEL expression').nth(0).inputValue(), 'true');
+    assert.equal(await ownerPage.getByLabel('Actions', { exact: true }).nth(0).inputValue(), 'pull\npush\ndelete');
     await ownerPage.getByRole('button', { name: 'Move rule 1 down', exact: true }).click();
     const restrictedCreated = ownerPage.waitForResponse(
         (response) =>
@@ -161,6 +198,18 @@ try {
     await restrictionList.waitFor();
     assert.match(await restrictionList.innerText(), /team\/private/);
     assert.match(await restrictionList.innerText(), /pull[\s\S]*push[\s\S]*delete/);
+    const savedRestrictions = await ownerPage.request.get(`${origin}/personal-access-tokens/${restrictedID}`, {
+        headers: { Accept: 'application/json' },
+    });
+    assert.equal(savedRestrictions.status(), 200);
+    assert.deepEqual(
+        (await savedRestrictions.json()).rules,
+        [
+            { expression: 'resource_name == "team/private"', actions: [] },
+            { expression: 'true', actions: ['pull', 'push', 'delete'] },
+        ],
+        'typed actions normalize on blur and persist with their reordered restriction',
+    );
     const escalation = await ownerPage.request.get(
         `${origin}/api/token?service=registry&scope=repository:team/app:pull,push,delete`,
         {

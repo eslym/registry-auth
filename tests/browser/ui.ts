@@ -145,7 +145,20 @@ try {
     const globRule = 'glob("private/**/{repo,{image,source}}", resource_name)';
     await ruleCards.nth(0).locator('textarea').nth(0).fill(globRule);
     await ruleCards.nth(1).locator('textarea').nth(0).fill('resource_type == "repository"');
-    await ruleCards.nth(1).locator('textarea').nth(1).fill('pull');
+    const accountActions = ruleCards.nth(1).locator('textarea').nth(1);
+    await accountActions.pressSequentially('pull', { delay: 40 });
+    await accountActions.press('Enter');
+    await accountActions.pressSequentially('push', { delay: 40 });
+    assert.equal(await accountActions.inputValue(), 'pull\npush', 'account actions accept multiline typing');
+    await accountActions.press('Home');
+    await accountActions.press('Enter');
+    await accountActions.press('ArrowUp');
+    await accountActions.pressSequentially('  delete', { delay: 40 });
+    assert.equal(
+        await accountActions.inputValue(),
+        'pull\n  delete\npush',
+        'account middle-line editing preserves text and caret position',
+    );
     const previewResponse = page.waitForResponse((response) =>
         new URL(response.url()).pathname.endsWith('/authorization-rules/preview'),
     );
@@ -185,6 +198,7 @@ try {
     await page.reload();
     assert.equal(await page.locator('article').count(), 2, 'ordered rules persist after reload');
     assert.equal(await page.locator('article textarea').nth(0).inputValue(), globRule);
+    assert.equal(await page.getByLabel('Actions', { exact: true }).nth(1).inputValue(), 'pull\ndelete\npush');
     await page.goto(`${origin}/users`);
     const ordinaryPage = await browser.newPage({ ignoreHTTPSErrors: true });
     await ordinaryPage.goto(ordinaryInvitation);
@@ -429,7 +443,20 @@ try {
     await groupRuleEditor.getByRole('button', { name: 'Add rule' }).click();
     assert.equal(await groupRuleEditor.getByRole('heading', { name: 'Priority 2' }).count(), 1);
     await groupRuleEditor.locator('textarea').nth(2).fill('true');
-    await groupRuleEditor.locator('textarea').nth(3).fill('push');
+    const groupActions = groupRuleEditor.locator('textarea').nth(3);
+    await groupActions.pressSequentially('pull', { delay: 40 });
+    await groupActions.press('Enter');
+    await groupActions.pressSequentially('push', { delay: 40 });
+    assert.equal(await groupActions.inputValue(), 'pull\npush', 'group actions accept multiline typing');
+    await groupActions.press('Home');
+    await groupActions.press('Enter');
+    await groupActions.press('ArrowUp');
+    await groupActions.pressSequentially('  delete', { delay: 40 });
+    assert.equal(
+        await groupActions.inputValue(),
+        'pull\n  delete\npush',
+        'group middle-line editing preserves text and caret position',
+    );
     await firstGroupCard.getByLabel('Account').selectOption(String(ordinaryUserId));
     await firstGroupCard.getByLabel('Resource name').fill('team/app');
     await firstGroupCard.getByRole('button', { name: 'Run preview' }).click();
@@ -476,12 +503,12 @@ try {
     await groupRuleEditor.locator('textarea').nth(0).fill('resource_name == "elsewhere"');
     await firstGroupCard.getByRole('button', { name: 'Run preview' }).click();
     await firstGroupCard.getByRole('status').filter({ hasText: 'First match: rule 2' }).waitFor();
-    assert.match(await firstGroupCard.getByRole('status').innerText(), /Actions: push/);
+    assert.match(await firstGroupCard.getByRole('status').innerText(), /Actions: pull, delete, push/);
 
     await groupRuleEditor.getByRole('button', { name: 'Move rule 2 up' }).click();
     await firstGroupCard.getByRole('button', { name: 'Run preview' }).click();
     await firstGroupCard.getByRole('status').filter({ hasText: 'First match: rule 1' }).waitFor();
-    assert.match(await firstGroupCard.getByRole('status').innerText(), /Actions: push/);
+    assert.match(await firstGroupCard.getByRole('status').innerText(), /Actions: pull, delete, push/);
     await groupRuleEditor.getByRole('button', { name: 'Remove rule 2' }).click();
     const groupRulesSavedFromUI = page.waitForResponse(
         (response) =>
@@ -514,6 +541,15 @@ try {
             .nth(0)
             .inputValue(),
         'true',
+    );
+    assert.equal(
+        await persistedGroupCard
+            .getByRole('region', { name: 'Authorization rules for browser-first' })
+            .locator('textarea')
+            .nth(1)
+            .inputValue(),
+        'pull\ndelete\npush',
+        'typed group actions persist with the reordered rule',
     );
     await setUserRules([{ expression: 'resource_name == "elsewhere"', actions: ['delete'] }]);
     await setMemberships([secondGroupId, firstGroupId]);

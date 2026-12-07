@@ -166,46 +166,46 @@
         </header>
 
         {#if issued}
-            <section aria-labelledby="issued-heading" class="space-y-4 rounded-lg border border-amber-300 bg-amber-50 p-5">
+            <section aria-labelledby="issued-heading" class="space-y-4 rounded-lg border border-amber-300 bg-amber-50 p-5 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100">
                 <h2 id="issued-heading" class="text-lg font-semibold">Token created</h2>
                 <p class="text-sm">Save this secret somewhere safe. It will not be shown again after you leave or dismiss this message.</p>
-                <label class="block text-sm font-medium">Token secret<input readonly value={issued.secret} autocomplete="off" spellcheck="false" class="mt-1 block w-full rounded-md border border-amber-300 bg-white px-3 py-2 font-mono" /></label>
-                <label class="block text-sm font-medium">Token ID<input readonly value={issued.token.id} class="mt-1 block w-full rounded-md border border-amber-300 bg-white px-3 py-2 font-mono" /></label>
+                <label class="block text-sm font-medium">Token secret<input readonly value={issued.secret} autocomplete="off" spellcheck="false" class="mt-1 block w-full rounded-md border border-amber-300 bg-white px-3 py-2 font-mono dark:border-amber-700 dark:bg-slate-900 dark:text-slate-100" /></label>
+                <label class="block text-sm font-medium">Token ID<input readonly value={issued.token.id} class="mt-1 block w-full rounded-md border border-amber-300 bg-white px-3 py-2 font-mono dark:border-amber-700 dark:bg-slate-900 dark:text-slate-100" /></label>
                 <p class="text-sm">Expires at: <time datetime={new Date(issued.token.expires_at * 1000).toISOString()}>{displayDate(issued.token.expires_at)}</time></p>
-                <button type="button" onclick={clearSecret} class="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white">Done</button>
+                <button type="button" onclick={clearSecret} class="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white dark:bg-slate-100 dark:text-slate-900">Done</button>
             </section>
         {/if}
 
         {#if needsConfirmation}
-            <section aria-labelledby="confirm-heading" class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+            <section aria-labelledby="confirm-heading" class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
                 <h2 id="confirm-heading" class="text-lg font-semibold">Confirm your password</h2>
-                <p class="mt-1 text-sm text-slate-600">Confirm your password to create a personal access token.</p>
+                <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">Confirm your password to create a personal access token.</p>
                 <form onsubmit={confirmPassword} class="mt-4 flex flex-wrap items-end gap-3">
-                    <label class="text-sm font-medium">Password<input type="password" autocomplete="current-password" required bind:value={password} class="mt-1 block rounded-md border border-slate-300 px-3 py-2" /></label>
-                    <button disabled={confirming} class="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60">{confirming ? 'Confirming…' : 'Confirm password'}</button>
+                    <label class="text-sm font-medium">Password<input type="password" autocomplete="current-password" required bind:value={password} class="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100" /></label>
+                    <button disabled={confirming} class="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60 dark:bg-slate-100 dark:text-slate-900">{confirming ? 'Confirming…' : 'Confirm password'}</button>
                 </form>
-                {#if confirmationError}<p role="alert" class="mt-3 text-sm text-red-700">{confirmationError}</p>{/if}
+                {#if confirmationError}<p role="alert" class="mt-3 text-sm text-red-700 dark:text-red-300">{confirmationError}</p>{/if}
             </section>
         {/if}
 
-        <section aria-labelledby="create-heading" class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+        <section aria-labelledby="create-heading" class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
             <h2 id="create-heading" class="text-lg font-semibold">Create a token</h2>
             <form onsubmit={create} class="mt-4 space-y-5">
-                <label class="block text-sm font-medium">Token name<input required maxlength="120" bind:value={name} class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-normal" /></label>
-                {#if errors.name}<p role="alert" class="text-sm text-red-700">{errors.name}</p>{/if}
-                <label class="block text-sm font-medium">Expires at<input required type="datetime-local" bind:value={expiry} max={localDateTime(maxExpiry)} class="mt-1 block rounded-md border border-slate-300 px-3 py-2 font-normal" /></label>
-                <p class="text-sm text-slate-600">Default expiry: {displayDate(defaultExpiry)}. Maximum expiry: {displayDate(maxExpiry)} (1 year).</p>
-                {#if errors.expires_at}<p role="alert" class="text-sm text-red-700">{errors.expires_at}</p>{/if}
+                <label class="block text-sm font-medium">Token name<input required maxlength="120" bind:value={name} class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-normal dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100" /></label>
+                {#if errors.name}<p role="alert" class="text-sm text-red-700 dark:text-red-300">{errors.name}</p>{/if}
+                <label class="block text-sm font-medium">Expires at<input required type="datetime-local" bind:value={expiry} max={localDateTime(maxExpiry)} class="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 font-normal dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:scheme-dark" /></label>
+                <p class="text-sm text-slate-600 dark:text-slate-300">Default expiry: {displayDate(defaultExpiry)}. Maximum expiry: {displayDate(maxExpiry)} (1 year).</p>
+                {#if errors.expires_at}<p role="alert" class="text-sm text-red-700 dark:text-red-300">{errors.expires_at}</p>{/if}
                 <div>
                     <label for="token-permissions" class="block text-sm font-medium">Permissions</label>
-                    <select id="token-permissions" required bind:value={mode} class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"><option value="" disabled>Choose permissions</option><option value="inherit">Inherit current account permissions</option><option value="restricted">Restrict permissions</option></select>
+                    <select id="token-permissions" required bind:value={mode} class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:scheme-dark"><option value="" disabled>Choose permissions</option><option value="inherit">Inherit current account permissions</option><option value="restricted">Restrict permissions</option></select>
                 </div>
-                {#if errors.mode}<p role="alert" class="text-sm text-red-700">{errors.mode}</p>{/if}
+                {#if errors.mode}<p role="alert" class="text-sm text-red-700 dark:text-red-300">{errors.mode}</p>{/if}
                 {#if mode === 'restricted'}
                     <OrderedRuleEditor bind:rules />
-                    {#if errors.rules}<p role="alert" class="text-sm text-red-700">{errors.rules}</p>{/if}
+                    {#if errors.rules}<p role="alert" class="text-sm text-red-700 dark:text-red-300">{errors.rules}</p>{/if}
                 {/if}
-                <button disabled={creating || needsConfirmation || !!issued} class="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60">{creating ? 'Creating…' : 'Create token'}</button>
+                <button disabled={creating || needsConfirmation || !!issued} class="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60 dark:bg-slate-100 dark:text-slate-900">{creating ? 'Creating…' : 'Create token'}</button>
             </form>
         </section>
 
@@ -213,34 +213,34 @@
         <section aria-labelledby="tokens-heading" class="space-y-4">
             <h2 id="tokens-heading" class="text-lg font-semibold">Your tokens</h2>
             {#each allTokens as token (token.id)}
-                <article aria-label={token.name} class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+                <article aria-label={token.name} class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
                     <div class="flex flex-wrap items-center justify-between gap-3">
-                        <div><h3 class="font-semibold">{token.name}</h3><p class="mt-1 text-sm text-slate-600">Expires at: <time datetime={new Date(token.expires_at * 1000).toISOString()}>{displayDate(token.expires_at)}</time></p>{#if token.revoked_at !== null}<p class="mt-1 text-sm text-red-700">Revoked</p>{/if}</div>
+                        <div><h3 class="font-semibold">{token.name}</h3><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">Expires at: <time datetime={new Date(token.expires_at * 1000).toISOString()}>{displayDate(token.expires_at)}</time></p>{#if token.revoked_at !== null}<p class="mt-1 text-sm text-red-700 dark:text-red-300">Revoked</p>{/if}</div>
                         <div class="flex gap-2">
-                            <button type="button" aria-label={`Inspect ${token.name}`} disabled={inspecting !== null} onclick={() => inspect(token)} class="rounded-md border border-slate-300 px-3 py-2 text-sm">Inspect</button>
-                            <button type="button" aria-label={`Revoke ${token.name}`} disabled={token.revoked_at !== null || revokeForm.processing} onclick={() => revoke(token)} class="rounded-md border border-red-200 px-3 py-2 text-sm text-red-700 disabled:opacity-50">Revoke</button>
+                            <button type="button" aria-label={`Inspect ${token.name}`} disabled={inspecting !== null} onclick={() => inspect(token)} class="rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-600">Inspect</button>
+                            <button type="button" aria-label={`Revoke ${token.name}`} disabled={token.revoked_at !== null || revokeForm.processing} onclick={() => revoke(token)} class="rounded-md border border-red-200 px-3 py-2 text-sm text-red-700 disabled:opacity-50 dark:border-red-800 dark:text-red-300">Revoke</button>
                         </div>
                     </div>
                     {#if inspected?.id === token.id}
-                        <div class="mt-4 space-y-3 border-t border-slate-100 pt-4 text-sm">
+                        <div class="mt-4 space-y-3 border-t border-slate-100 pt-4 text-sm dark:border-slate-700">
                             <p>Token ID: <code>{inspected.id}</code></p>
                             <p>Permissions: <span>{inspected.mode === 'inherit' ? 'Inherit current account permissions' : 'Restricted permissions'}</span></p>
                             {#if inspected.mode === 'restricted'}
                                 <p>The first matching rule determines the actions, limited by your current account permissions. No match denies access.</p>
                                 <ol class="space-y-3" aria-label="Token restrictions">
                                     {#each inspected.rules as rule, index (rule)}
-                                        <li class="rounded-md bg-slate-50 p-3"><p class="font-medium">Priority {index + 1}</p><pre class="mt-1 whitespace-pre-wrap break-all">{rule.expression}</pre><p class="mt-1">Actions: {rule.actions.length ? rule.actions.join(', ') : 'none (deny)'}</p></li>
+                                        <li class="rounded-md bg-slate-50 p-3 dark:bg-slate-800"><p class="font-medium">Priority {index + 1}</p><pre class="mt-1 whitespace-pre-wrap break-all">{rule.expression}</pre><p class="mt-1">Actions: {rule.actions.length ? rule.actions.join(', ') : 'none (deny)'}</p></li>
                                     {:else}
                                         <li>No rules. Access is denied.</li>
                                     {/each}
                                 </ol>
                             {/if}
-                            <button type="button" onclick={() => { inspected = null; }} class="rounded-md border border-slate-300 px-3 py-2">Close details</button>
+                            <button type="button" onclick={() => { inspected = null; }} class="rounded-md border border-slate-300 px-3 py-2 dark:border-slate-600">Close details</button>
                         </div>
                     {/if}
                 </article>
             {:else}
-                <p class="rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600">No personal access tokens yet.</p>
+                <p class="rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">No personal access tokens yet.</p>
             {/each}
         </section>
     </div>

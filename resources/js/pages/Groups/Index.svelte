@@ -1,5 +1,6 @@
 <script lang="ts">
     import { useForm } from '@inertiajs/svelte';
+    import RuleActionsInput from '../../components/RuleActionsInput.svelte';
     import AppLayout from '../../layouts/AppLayout.svelte';
 
     type Rule = { expression: string; actions: string[] };
@@ -220,7 +221,7 @@
                                     <div class="rounded-lg border border-slate-200 p-4">
                                         <div class="mb-3 flex items-center justify-between gap-3"><h4 class="font-medium">Priority {index + 1}</h4><div class="flex gap-2"><button type="button" aria-label={`Move rule ${index + 1} up`} disabled={index === 0} onclick={() => moveRule(group, index, -1)} class="rounded border px-3 py-1 disabled:opacity-40">↑</button><button type="button" aria-label={`Move rule ${index + 1} down`} disabled={index === draftRules.length - 1} onclick={() => moveRule(group, index, 1)} class="rounded border px-3 py-1 disabled:opacity-40">↓</button><button type="button" aria-label={`Remove rule ${index + 1}`} onclick={() => { editableRules(group).splice(index, 1); invalidatePreview(); }} class="rounded border border-red-200 px-3 py-1 text-sm text-red-700">Remove</button></div></div>
                                         <label class="block text-sm font-medium">CEL expression<textarea bind:value={rule.expression} oninput={invalidatePreview} maxlength="4096" rows="3" class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm font-normal" placeholder='resource_type == "repository" &amp;&amp; glob("library/**", resource_name)'></textarea></label>
-                                        <label class="mt-4 block text-sm font-medium">Actions <span class="font-normal text-slate-500">(one per line; leave empty to deny)</span><textarea value={rule.actions.join('\n')} oninput={(event) => { rule.actions = event.currentTarget.value.split('\n').map((action) => action.trim()).filter(Boolean); invalidatePreview(); }} rows="2" class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm font-normal" placeholder="pull&#10;push"></textarea></label>
+                                        <RuleActionsInput bind:actions={rule.actions} oninput={invalidatePreview} />
                                     </div>
                                 {:else}
                                     <div class="rounded-lg border border-dashed border-slate-300 p-6 text-center text-sm text-slate-600">No rules. This group grants no access unless a rule is added.</div>

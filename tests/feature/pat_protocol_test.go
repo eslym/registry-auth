@@ -22,7 +22,7 @@ func TestPATOPAQUEConfirmationAndDurabilityAcrossRestart(t *testing.T) {
 	}
 	p.start()
 	p.waitHealthy()
-	runPATProtocol(t, p.origin, invitationToken(t, string(output)), false, func() {
+	runPATScript(t, "pats-protocol.ts", p.origin, invitationToken(t, string(output)), false, func() {
 		p.stop()
 		p.start()
 		p.waitHealthy()
@@ -32,7 +32,7 @@ func TestPATOPAQUEConfirmationAndDurabilityAcrossRestart(t *testing.T) {
 func TestPATOPAQUEConfirmationAfterUnattendedWebSession(t *testing.T) {
 	p := newHTTPSApplication(t)
 	output := p.clock.Command("admin:bootstrap --email=admin@example.test").AssertSuccessful().Stdout
-	runPATProtocol(t, p.origin, invitationToken(t, output), true, func() {
+	runPATScript(t, "pats-protocol.ts", p.origin, invitationToken(t, output), true, func() {
 		p.clock.Travel(5 * time.Minute)
 	})
 }
@@ -43,11 +43,6 @@ func TestPATBrowserManagementAfterUnattendedWebSession(t *testing.T) {
 	runPATScript(t, "pats-ui.ts", p.origin, invitationToken(t, output), false, func() {
 		p.clock.Travel(5 * time.Minute)
 	})
-}
-
-func runPATProtocol(t *testing.T, origin, invitation string, advance bool, checkpoint func()) {
-	t.Helper()
-	runPATScript(t, "pats-protocol.ts", origin, invitation, advance, checkpoint)
 }
 
 func runPATScript(t *testing.T, script, origin, invitation string, advance bool, checkpoint func()) {
