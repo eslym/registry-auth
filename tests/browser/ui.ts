@@ -10,10 +10,27 @@ const browser = await chromium.launch({
 const page = await browser.newPage({ ignoreHTTPSErrors: true });
 const origin = process.env.TEST_ORIGIN!;
 const authResponses: string[] = [];
+const opaqueSecrets: string[] = [];
+const isOpaqueRequest = (url: string) => /\/(enrollment-requests|enroll|login-requests|login)$/.test(new URL(url).pathname);
 page.on('pageerror', (error) => console.error(`PAGE_ERROR: ${error.stack}`));
+page.on('request', (request) => {
+    if (!isOpaqueRequest(request.url())) return;
+    try {
+        const value = request.postDataJSON()?.value;
+        if (typeof value === 'string') opaqueSecrets.push(value);
+    } catch {
+        // Some malformed requests intentionally have no JSON body.
+    }
+});
 page.on('response', (response) => {
     if (/\/enrollment-requests$|\/enroll$/.test(response.url())) {
         authResponses.push(`${new URL(response.url()).pathname}:${response.status()}`);
+        void response
+            .json()
+            .then((body: { value?: unknown }) => {
+                if (typeof body.value === 'string') opaqueSecrets.push(body.value);
+            })
+            .catch(() => {});
     }
 });
 
@@ -64,11 +81,17 @@ try {
     await signIn();
     assert.equal(await page.getByRole('link', { name: 'Home' }).count(), 1);
     assert.equal(await page.getByRole('link', { name: 'Groups', exact: true }).count(), 1);
+    assert.equal(
+        await page.evaluate(async () => (await fetch('/v2/')).status),
+        401,
+        'administrator audit access does not grant registry content access',
+    );
     await page.getByRole('button', { name: 'Use dark theme' }).click();
     await page.getByRole('button', { name: 'Use light theme' }).waitFor();
     await page.getByRole('button', { name: 'Use light theme' }).click();
     assert.equal(await page.getByRole('status').innerText(), 'Signed in successfully.');
     await page.locator('header').getByText('Administrator').waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Security audit', exact: true }).count(), 1);
 
     const commands = createInterface({ input: process.stdin });
     async function waitForContinue(marker: string) {
@@ -215,6 +238,7 @@ try {
     await ordinaryPage.getByRole('button', { name: 'Sign in' }).click();
     await ordinaryPage.waitForURL('**/dashboard');
     assert.equal(await ordinaryPage.getByRole('link', { name: 'Groups', exact: true }).count(), 0);
+    assert.equal(await ordinaryPage.getByRole('link', { name: 'Security audit', exact: true }).count(), 0);
     const deniedAdminPage = await ordinaryPage.goto(`${origin}/users`);
     assert.equal(deniedAdminPage?.status(), 403, 'ordinary users cannot view account administration');
     const deniedRuleEditor = await ordinaryPage.goto(ordinaryRulesHref);
@@ -237,6 +261,8 @@ try {
         return response.status;
     }, ordinaryRulesHref);
     assert.equal(deniedRulePreview, 403, 'ordinary users cannot preview account authorization rules');
+    const deniedAuditPage = await ordinaryPage.goto(`${origin}/audit`);
+    assert.equal(deniedAuditPage?.status(), 403, 'ordinary users cannot inspect security audit history directly');
 
     const ordinaryUserId = Number(ordinaryRulesHref.match(/\/users\/(\d+)\/authorization-rules$/)?.[1]);
     assert.ok(
@@ -640,6 +666,36 @@ try {
     );
     effective = await previewGroup(secondGroupId);
     assert.deepEqual(effective.actions, ['pull'], 'group rules and effective preview survive an application restart');
+    const auditPage = await page.goto(`${origin}/audit`);
+    assert.equal(auditPage?.status(), 200, 'administrator can inspect security audit history after a restart');
+    await page.getByRole('heading', { name: 'Security audit', exact: true }).waitFor();
+    await page.getByRole('cell', { name: 'login', exact: true }).first().waitFor();
+    await page.getByRole('cell', { name: 'rejected', exact: true }).first().waitFor();
+    await page.getByRole('cell', { name: 'browser', exact: true }).first().waitFor();
+    await page.getByRole('cell', { name: 'unknown', exact: true }).first().waitFor();
+    const rejectedLoginRow = page
+        .locator('tbody tr')
+        .filter({ has: page.getByRole('cell', { name: 'login', exact: true }) })
+        .filter({ has: page.getByRole('cell', { name: 'rejected', exact: true }) })
+        .first();
+    assert.equal(await rejectedLoginRow.locator('td').count(), 5, 'audit events show time, actor, target, event, and outcome');
+    assert.ok(await rejectedLoginRow.locator('time').getAttribute('datetime'), 'audit event time is available');
+    const auditText = await page.locator('tbody').innerText();
+    for (const secret of ['correct horse registry staple', invitation.replace(/^.*#/, ''), ...opaqueSecrets]) {
+        assert.ok(
+            !auditText.includes(secret),
+            'audit history does not expose passwords, enrollment invitations, or OPAQUE protocol secrets',
+        );
+    }
+    for (const event of [
+        'user.created',
+        'authorization_rules.updated',
+        'groups.created',
+        'group_authorization_rules.updated',
+        'group_memberships.updated',
+    ]) {
+        assert.ok(auditText.includes(event), `audit history includes ${event} after the process restart`);
+    }
     await page.goto(`${origin}/dashboard`);
 
     await page.goto(`${origin}/users`);

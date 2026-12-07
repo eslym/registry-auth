@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/audit"
 	authhandlers "app/handlers/auth"
 	"app/handlers/dashboard"
 	"app/handlers/groups"
@@ -30,6 +31,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 	})
 	route.Middleware(appmiddleware.BrowserAuthHeaders{}, auth.Authenticate{}).Group(func(route *routing.Router) {
 		route.Get("/dashboard", dashboard.Show).Name("dashboard")
+		route.Get("/audit", audit.Index)
 		route.Post("/logout", authhandlers.Logout)
 		route.Middleware(middleware.ThrottlePerMinute(30).WithBucket("credential-confirmation")).Group(func(route *routing.Router) {
 			route.Post("/credential-confirmation-requests", authhandlers.StartCredentialConfirmation).Limits(web.Limits{Body: 4096})

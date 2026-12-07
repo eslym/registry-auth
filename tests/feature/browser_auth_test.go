@@ -185,6 +185,12 @@ func TestOPAQUECrossLanguageEnrollmentAndLogin(t *testing.T) {
 	p.start()
 	p.waitHealthy()
 	runBrowserAcrossReload(t, p, invitation)
+	p.stop()
+	for _, secret := range []string{invitation, "correct horse registry staple", "ordinary user password"} {
+		if strings.Contains(p.logs(), secret) {
+			t.Fatalf("operational logs exposed an enrollment invitation or password")
+		}
+	}
 	fixtureConn := openRegistryFixture(t, p.root+"/app.sqlite")
 	fixtureUpdate(t, fixtureConn, "users", "", nil, db.Values{"disabled": false})
 	test := exec.CommandContext(t.Context(), "bun", "tests/browser/protocol.ts")
