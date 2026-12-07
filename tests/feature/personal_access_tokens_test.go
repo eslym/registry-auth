@@ -352,15 +352,64 @@ func TestPausedPATRejectsIssuanceAndOldBearerAfterResume(t *testing.T) {
 		t.Fatalf("initial PAT issuance: status=%d bearer=%q", bearerStatus, oldBearer)
 	}
 
-	// Exercise both serializations at the public HTTP boundary. These ordered
-	// interleavings make the allowed issuance result independent of scheduling.
-	paused := browser.PostJSON("/personal-access-tokens/"+pat.Token.ID+"/pause", map[string]any{}).AssertOK()
+	type lifecycleResult struct {
+		status int
+		body   string
+	}
+	concurrent := func(path string) (int, string, lifecycleResult) {
+		start := make(chan struct{})
+		issued := make(chan struct {
+			status int
+			token  string
+		}, 1)
+		changed := make(chan lifecycleResult, 1)
+		go func() {
+			<-start
+			status, token := issue()
+			issued <- struct {
+				status int
+				token  string
+			}{status, token}
+		}()
+		go func() {
+			<-start
+			response := browser.PostJSON(path, map[string]any{})
+			changed <- lifecycleResult{status: response.Status, body: response.Body}
+		}()
+		close(start)
+		issueResult := <-issued
+		lifecycle := <-changed
+		return issueResult.status, issueResult.token, lifecycle
+	}
+
+	issuanceDuringPause, bearerDuringPause, pauseResponse := concurrent("/personal-access-tokens/" + pat.Token.ID + "/pause")
+	if pauseResponse.status != http.StatusOK {
+		t.Fatalf("concurrent pause returned status=%d body=%s", pauseResponse.status, pauseResponse.body)
+	}
+	if issuanceDuringPause != http.StatusOK && issuanceDuringPause != http.StatusUnauthorized {
+		t.Fatalf("concurrent issuance during pause returned unexpected status=%d", issuanceDuringPause)
+	}
 	var lifecycle struct {
 		Token struct {
 			PausedAt *int64 `json:"paused_at"`
 		} `json:"token"`
 	}
-	if err := json.Unmarshal([]byte(paused.Body), &lifecycle); err != nil {
+	if issuanceDuringPause == http.StatusOK && bearerDuringPause == "" {
+		t.Fatal("successful concurrent issuance returned no bearer")
+	}
+	if issuanceDuringPause == http.StatusOK {
+		request, _ := http.NewRequest(http.MethodGet, p.origin+"/v2/team/app/manifests/latest", nil)
+		request.Header.Set("Authorization", "Bearer "+bearerDuringPause)
+		response, err := p.http.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("bearer issued concurrently with pause remained usable: status=%d", response.StatusCode)
+		}
+	}
+	if err := json.Unmarshal([]byte(pauseResponse.body), &lifecycle); err != nil {
 		t.Fatal(err)
 	}
 	if lifecycle.Token.PausedAt == nil {
@@ -391,8 +440,39 @@ func TestPausedPATRejectsIssuanceAndOldBearerAfterResume(t *testing.T) {
 	if status, _ := issue(); status != http.StatusUnauthorized {
 		t.Fatalf("issuance while paused returned status=%d", status)
 	}
-	browser.PostJSON("/personal-access-tokens/"+pat.Token.ID+"/resume", map[string]any{}).
-		AssertOK().AssertJSONPath("token.paused_at", nil)
+	issuanceDuringResume, bearerDuringResume, resumeResponse := concurrent("/personal-access-tokens/" + pat.Token.ID + "/resume")
+	if resumeResponse.status != http.StatusOK {
+		t.Fatalf("concurrent resume returned status=%d body=%s", resumeResponse.status, resumeResponse.body)
+	}
+	if issuanceDuringResume != http.StatusOK && issuanceDuringResume != http.StatusUnauthorized {
+		t.Fatalf("concurrent issuance during resume returned unexpected status=%d", issuanceDuringResume)
+	}
+	var resumed struct {
+		Token struct {
+			PausedAt *int64 `json:"paused_at"`
+		} `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(resumeResponse.body), &resumed); err != nil {
+		t.Fatal(err)
+	}
+	if resumed.Token.PausedAt != nil {
+		t.Fatal("resume response still exposed paused state")
+	}
+	if issuanceDuringResume == http.StatusOK && bearerDuringResume == "" {
+		t.Fatal("successful concurrent issuance returned no bearer")
+	}
+	if issuanceDuringResume == http.StatusOK {
+		request, _ := http.NewRequest(http.MethodGet, p.origin+"/v2/team/app/manifests/latest", nil)
+		request.Header.Set("Authorization", "Bearer "+bearerDuringResume)
+		response, err := p.http.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode == http.StatusUnauthorized {
+			t.Fatal("bearer issued during resume was rejected after resume completed")
+		}
+	}
 	freshStatus, freshBearer := issue()
 	if freshStatus != http.StatusOK || freshBearer == "" {
 		t.Fatalf("resumed PAT could not issue a fresh bearer: status=%d", freshStatus)
