@@ -1,12 +1,14 @@
 package feature_test
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -212,6 +214,8 @@ func TestOwnersCanIssueAndInspectExpiringPATsWithoutRedisplayingSecrets(t *testi
 		AssertOK().AssertInertia("PersonalAccessTokens/Index").AssertProp("tokens", []any{})
 	client.NewBrowser().ActingAs(&other).GetJSON("/personal-access-tokens/" + issued.Token.ID).AssertNotFound()
 	client.NewBrowser().ActingAs(&other).DeleteJSON("/personal-access-tokens/" + issued.Token.ID).AssertNotFound()
+	client.NewBrowser().ActingAs(&other).Post("/personal-access-tokens/"+issued.Token.ID+"/pause", nil).AssertNotFound()
+	client.NewBrowser().ActingAs(&other).Post("/personal-access-tokens/"+issued.Token.ID+"/resume", nil).AssertNotFound()
 	index := browser.Get("/personal-access-tokens").AssertOK()
 	if strings.Contains(index.Body, issued.Secret) || strings.Contains(index.Body, "secret_hash") {
 		t.Fatal("token list leaked a reusable secret or verifier")
@@ -265,4 +269,173 @@ func TestExpiredPATCannotIssueRegistryCredentials(t *testing.T) {
 	if result.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expired PAT accepted: %d", result.StatusCode)
 	}
+}
+
+func TestResumeRejectsExpiredAndRevokedPATs(t *testing.T) {
+	client := tests.New(t)
+	user := client.Create(factories.User)
+	browser := client.ActingAs(&user).WithSession(map[string]any{
+		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(client.Context()).Unix(),
+	})
+	expired := models.RegistryPersonalAccessToken{
+		ID: rand.Text(), SecretHash: []byte("verifier"), Subject: user.Email,
+		ExpiresAt: date.Now(client.Context()).Unix(), ScopeCeiling: "repository:*:pull",
+		UserID: &user.ID, PausedAt: ptr(date.Now(client.Context()).Unix()),
+	}
+	if err := model.Create(client.Context(), &expired); err != nil {
+		t.Fatal(err)
+	}
+	browser.Post("/personal-access-tokens/"+expired.ID+"/resume", nil).AssertConflict()
+
+	revokedAt := date.Now(client.Context()).Unix()
+	revoked := models.RegistryPersonalAccessToken{
+		ID: rand.Text(), SecretHash: []byte("verifier"), Subject: user.Email,
+		ExpiresAt: date.Now(client.Context()).Add(time.Hour).Unix(), ScopeCeiling: "repository:*:pull",
+		UserID: &user.ID, PausedAt: &revokedAt, RevokedAt: &revokedAt,
+	}
+	if err := model.Create(client.Context(), &revoked); err != nil {
+		t.Fatal(err)
+	}
+	browser.Post("/personal-access-tokens/"+revoked.ID+"/resume", nil).AssertConflict()
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"target": expired.ID, "event": "pat.resumed", "outcome": "rejected",
+	})
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"target": revoked.ID, "event": "pat.resumed", "outcome": "rejected",
+	})
+}
+
+func ptr(value int64) *int64 { return &value }
+
+func TestPausedPATRejectsIssuanceAndOldBearerAfterResume(t *testing.T) {
+	p := newHTTPSApplication(t)
+	user := p.clock.Create(factories.User)
+	if err := model.Create(p.clock.Context(), &models.UserAuthorizationRule{
+		UserID: user.ID, Position: 0, Expression: "true", Actions: `["pull"]`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	browser := p.clock.ActingAs(&user).WithSession(map[string]any{
+		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(p.clock.Context()).Unix(),
+	})
+	created := browser.PostJSON("/personal-access-tokens", map[string]any{
+		"name": "deploy", "mode": "inherit",
+	}).AssertCreated()
+	var pat struct {
+		Token struct {
+			ID string `json:"id"`
+		} `json:"token"`
+		Secret string `json:"secret"`
+	}
+	if err := json.Unmarshal([]byte(created.Body), &pat); err != nil {
+		t.Fatal(err)
+	}
+	issue := func() (int, string) {
+		request, _ := http.NewRequest(http.MethodGet, p.origin+"/api/token?service=registry&scope=repository:team/app:pull", nil)
+		request.SetBasicAuth(pat.Token.ID, pat.Secret)
+		response, err := p.http.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var token struct {
+			Token string `json:"token"`
+		}
+		if response.StatusCode == http.StatusOK {
+			if err := json.NewDecoder(response.Body).Decode(&token); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return response.StatusCode, token.Token
+	}
+	bearerStatus, oldBearer := issue()
+	if bearerStatus != http.StatusOK || oldBearer == "" {
+		t.Fatalf("initial PAT issuance: status=%d bearer=%q", bearerStatus, oldBearer)
+	}
+
+	type issuance struct {
+		status int
+		bearer string
+	}
+	start := make(chan struct{})
+	issueResult := make(chan issuance, 1)
+	pauseStatus := make(chan int, 1)
+	var concurrent sync.WaitGroup
+	concurrent.Add(2)
+	go func() {
+		defer concurrent.Done()
+		<-start
+		status, bearer := issue()
+		issueResult <- issuance{status: status, bearer: bearer}
+	}()
+	go func() {
+		defer concurrent.Done()
+		<-start
+		pauseStatus <- browser.WithoutRedirects().Post("/personal-access-tokens/"+pat.Token.ID+"/pause", nil).Status
+	}()
+	close(start)
+	concurrent.Wait()
+	if status := <-pauseStatus; status != http.StatusFound {
+		t.Fatalf("pause racing with issuance returned status=%d", status)
+	}
+	racingBearer := <-issueResult
+	if racingBearer.status != http.StatusOK && racingBearer.status != http.StatusUnauthorized {
+		t.Fatalf("issuance racing with pause returned status=%d", racingBearer.status)
+	}
+	browser.Get("/personal-access-tokens").AssertInertia("PersonalAccessTokens/Index").
+		AssertProp("tokens.0.paused_at", date.Now(p.clock.Context()).Unix())
+	p.clock.NewBrowser().ActingAs(&user).
+		Post("/personal-access-tokens/"+pat.Token.ID+"/resume", nil).
+		AssertForbidden()
+	if status, _ := issue(); status != http.StatusUnauthorized {
+		t.Fatalf("paused PAT issued a registry access token: status=%d", status)
+	}
+	for _, bearer := range []string{oldBearer, racingBearer.bearer} {
+		if bearer == "" {
+			continue
+		}
+		request, _ := http.NewRequest(http.MethodGet, p.origin+"/v2/team/app/manifests/latest", nil)
+		request.Header.Set("Authorization", "Bearer "+bearer)
+		pausedBearer, err := p.http.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pausedBearer.Body.Close()
+		if pausedBearer.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("paused PAT's existing bearer remained authorized: status=%d", pausedBearer.StatusCode)
+		}
+	}
+
+	browser.Post("/personal-access-tokens/"+pat.Token.ID+"/resume", nil).
+		AssertRedirect("/personal-access-tokens")
+	if status, _ := issue(); status != http.StatusOK {
+		t.Fatalf("resumed PAT could not issue a fresh bearer: status=%d", status)
+	}
+	p.restartRegistry(t)
+	if status, _ := issue(); status != http.StatusOK {
+		t.Fatalf("resumed PAT could not issue after registry restart: status=%d", status)
+	}
+	for _, bearer := range []string{oldBearer, racingBearer.bearer} {
+		if bearer == "" {
+			continue
+		}
+		request, _ := http.NewRequest(http.MethodGet, p.origin+"/v2/team/app/manifests/latest", nil)
+		request.Header.Set("Authorization", "Bearer "+bearer)
+		resumedOldBearer, err := p.http.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resumedOldBearer.Body.Close()
+		if resumedOldBearer.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("resume revived a pre-pause bearer: status=%d", resumedOldBearer.StatusCode)
+		}
+	}
+	browser.Get("/personal-access-tokens").AssertInertia("PersonalAccessTokens/Index").
+		AssertProp("tokens.0.paused_at", nil)
+	p.clock.AssertDatabaseHas("security_audit_events", db.Values{
+		"target": pat.Token.ID, "event": "pat.paused", "outcome": "success",
+	})
+	p.clock.AssertDatabaseHas("security_audit_events", db.Values{
+		"target": pat.Token.ID, "event": "pat.resumed", "outcome": "success",
+	})
 }

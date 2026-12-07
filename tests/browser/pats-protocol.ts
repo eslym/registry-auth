@@ -72,7 +72,6 @@ try {
     });
     assert.equal(restrictedIssued.status(), 201, await restrictedIssued.text());
     const restrictedCredential = await restrictedIssued.json();
-    await checkpoint('PAT_READY');
     const restrictedInspection = await browser.get(`/personal-access-tokens/${restrictedCredential.token.id}`, {
         headers: await headers(),
     });
@@ -96,10 +95,41 @@ try {
     };
     const active = await browser.get('/api/token?service=registry', { headers: authHeaders });
     assert.equal(active.status(), 200, await active.text());
+    const oldBearer = (await active.json()).token as string;
+    const oldRegistryAccess = await browser.get('/v2/', {
+        headers: { Authorization: `Bearer ${oldBearer}` },
+    });
+    assert.equal(oldRegistryAccess.status(), 200, 'fresh registry access token authorizes the public protocol');
+    const paused = await post(`/personal-access-tokens/${credential.token.id}/pause`, {});
+    assert.equal(paused.status(), 200, await paused.text());
+    assert.ok((await paused.json()).token.paused_at, 'pause state is visible over the public browser protocol');
+    const pausedIssue = await browser.get('/api/token?service=registry', { headers: authHeaders });
+    assert.equal(pausedIssue.status(), 401, 'paused PAT cannot issue registry access tokens');
+    await checkpoint('PAT_PAUSED');
+    const persistedPause = await browser.get(`/personal-access-tokens/${credential.token.id}`, {
+        headers: await headers(),
+    });
+    assert.equal(persistedPause.status(), 200);
+    assert.ok((await persistedPause.json()).paused_at, 'pause survives an application process restart');
+    const oldAfterRestart = await browser.get('/v2/', {
+        headers: { Authorization: `Bearer ${oldBearer}` },
+    });
+    assert.equal(oldAfterRestart.status(), 401, 'pre-pause registry access token stays invalid after restart');
     if (process.env.TEST_ADVANCE_CLOCK === 'true') {
         const stale = await post('/personal-access-tokens', { name: 'unattended', mode: 'inherit' });
         assert.equal(stale.status(), 403, 'unattended web session cannot mint PATs');
     }
+    const confirmedForResume = await proveCredential('/credential-confirmation-requests', '/credential-confirmation');
+    assert.equal(confirmedForResume.status(), 200, await confirmedForResume.text());
+    const resumed = await post(`/personal-access-tokens/${credential.token.id}/resume`, {});
+    assert.equal(resumed.status(), 200, await resumed.text());
+    assert.equal((await resumed.json()).token.paused_at, null, 'resume keeps the same PAT active');
+    const afterResume = await browser.get('/api/token?service=registry', { headers: authHeaders });
+    assert.equal(afterResume.status(), 200, 'resume preserves the original PAT secret');
+    const oldAfterResume = await browser.get('/v2/', {
+        headers: { Authorization: `Bearer ${oldBearer}` },
+    });
+    assert.equal(oldAfterResume.status(), 401, 'resume never revives the pre-pause registry access token');
     const wrong = opaque.client.startLogin({ password: 'wrong password' });
     const wrongResponse = await post('/credential-confirmation-requests', { value: wrong.startLoginRequest });
     assert.equal(wrongResponse.status(), 200);

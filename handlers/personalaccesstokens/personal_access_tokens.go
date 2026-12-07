@@ -6,7 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"strings"
 	"time"
 
 	"go.laravel.com/auth"
@@ -59,16 +62,22 @@ type tokenDetails struct {
 	Name      string                       `json:"name"`
 	ExpiresAt int64                        `json:"expires_at"`
 	RevokedAt *int64                       `json:"revoked_at"`
+	PausedAt  *int64                       `json:"paused_at"`
 	Mode      string                       `json:"mode"`
 	Rules     []registry.AuthorizationRule `json:"rules"`
 }
+
+type lifecycleConflict string
+
+func (e lifecycleConflict) Error() string { return "personal access token cannot be " + string(e) }
+func (lifecycleConflict) StatusCode() int { return http.StatusConflict }
 
 func details(token models.RegistryPersonalAccessToken) (tokenDetails, error) {
 	rules := []registry.AuthorizationRule{}
 	if err := json.Unmarshal([]byte(token.RestrictionRules), &rules); err != nil {
 		return tokenDetails{}, err
 	}
-	return tokenDetails{ID: token.ID, Name: token.Name, ExpiresAt: token.ExpiresAt, RevokedAt: token.RevokedAt, Mode: token.Mode, Rules: rules}, nil
+	return tokenDetails{ID: token.ID, Name: token.Name, ExpiresAt: token.ExpiresAt, RevokedAt: token.RevokedAt, PausedAt: token.PausedAt, Mode: token.Mode, Rules: rules}, nil
 }
 
 func Index(r *web.Request) *web.Response {
@@ -138,7 +147,7 @@ func Store(r *web.Request) *web.Response {
 		Name: input.Name, Subject: user.Email, ExpiresAt: expiresAt.Unix(), Mode: input.Mode, RestrictionRules: string(encoded),
 		ScopeCeiling: "repository:*:pull,push,delete registry:catalog:*",
 	}
-	err = db.Transaction(r, func(ctx context.Context) error {
+	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
 		current, err := model.Find[models.User](ctx, user.ID)
 		if err != nil {
 			return err
@@ -183,18 +192,142 @@ func Destroy(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if err := auth.Authorize(r, models.ManagePersonalAccessToken(&token)); err != nil {
+		if auditErr := auditRejectedLifecycle(r, models.CurrentUser(r), token.ID, "pat.revoked"); auditErr != nil {
+			return web.Fail(auditErr)
+		}
 		return web.Fail(err)
 	}
 	user := models.CurrentUser(r)
-	err = db.Transaction(r, func(ctx context.Context) error {
-		if _, err := model.Query[models.RegistryPersonalAccessToken]().WhereEq("id", token.ID).WhereEq("user_id", user.ID).WhereNull("revoked_at").
-			Update(ctx, db.Values{"revoked_at": date.Now(ctx).Unix()}); err != nil {
+	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
+		changed, err := model.Query[models.RegistryPersonalAccessToken]().WhereEq("id", token.ID).WhereEq("user_id", user.ID).WhereNull("revoked_at").
+			Update(ctx, db.Values{"revoked_at": date.Now(ctx).Unix()})
+		if err != nil {
 			return err
+		}
+		if changed != 1 {
+			return lifecycleConflict("revoked")
 		}
 		return actions.AuditAuthentication(ctx, fmt.Sprint(user.ID), token.ID, "pat.revoked", "success")
 	})
 	if err != nil {
+		if errors.Is(err, lifecycleConflict("revoked")) {
+			if auditErr := actions.AuditAuthentication(r, fmt.Sprint(user.ID), token.ID, "pat.revoked", "rejected"); auditErr != nil {
+				return web.Fail(auditErr)
+			}
+		}
 		return web.Fail(err)
 	}
 	return web.Redirect("/personal-access-tokens")
+}
+
+func Pause(r *web.Request) *web.Response {
+	token, err := model.FromRoute[models.RegistryPersonalAccessToken](r, "pat")
+	if err != nil {
+		return web.Fail(err)
+	}
+	if err := auth.Authorize(r, models.ManagePersonalAccessToken(&token)); err != nil {
+		if auditErr := auditRejectedLifecycle(r, models.CurrentUser(r), token.ID, "pat.paused"); auditErr != nil {
+			return web.Fail(auditErr)
+		}
+		return web.Fail(err)
+	}
+	user := models.CurrentUser(r)
+	now := date.Now(r).Unix()
+	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
+		changed, err := model.Query[models.RegistryPersonalAccessToken]().
+			WhereEq("id", token.ID).WhereEq("user_id", user.ID).
+			WhereNull("revoked_at").WhereNull("paused_at").WhereGt("expires_at", now).
+			Update(ctx, db.Values{"paused_at": now, "generation": db.Raw("generation + 1")})
+		if err != nil {
+			return err
+		}
+		if changed != 1 {
+			return lifecycleConflict("paused")
+		}
+		return actions.AuditAuthentication(ctx, fmt.Sprint(user.ID), token.ID, "pat.paused", "success")
+	})
+	if err != nil {
+		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(user.ID), token.ID, "pat.paused", "rejected"); auditErr != nil {
+			return web.Fail(auditErr)
+		}
+		return web.Fail(err)
+	}
+	return lifecycleResponse(r, token.ID)
+}
+
+func lifecycleResponse(r *web.Request, id string) *web.Response {
+	if !strings.Contains(r.Header.Get("Accept"), "application/json") {
+		return web.Redirect("/personal-access-tokens")
+	}
+	token, err := model.Find[models.RegistryPersonalAccessToken](r, id)
+	if err != nil {
+		return web.Fail(err)
+	}
+	safe, err := details(token)
+	if err != nil {
+		return web.Fail(err)
+	}
+	return web.JSON(map[string]any{"token": safe})
+}
+
+func auditRejectedLifecycle(ctx context.Context, actor *models.User, target, event string) error {
+	return actions.AuditAuthentication(ctx, fmt.Sprint(actor.ID), target, event, "rejected")
+}
+
+func Resume(r *web.Request) *web.Response {
+	token, err := model.FromRoute[models.RegistryPersonalAccessToken](r, "pat")
+	if err != nil {
+		return web.Fail(err)
+	}
+	if err := auth.Authorize(r, models.ManagePersonalAccessToken(&token)); err != nil {
+		if auditErr := auditRejectedLifecycle(r, models.CurrentUser(r), token.ID, "pat.resumed"); auditErr != nil {
+			return web.Fail(auditErr)
+		}
+		return web.Fail(err)
+	}
+	user := models.CurrentUser(r)
+	confirmedUser, _ := r.Session().Value[int64]("opaque_confirmed_user")
+	confirmedAt, _ := r.Session().Value[int64]("opaque_confirmed_at")
+	if err := auth.Authorize(r, models.CreatePersonalAccessToken(confirmedUser, confirmedAt)); err != nil {
+		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(user.ID), token.ID, "pat.resumed", "rejected"); auditErr != nil {
+			return web.Fail(auditErr)
+		}
+		return web.Fail(err)
+	}
+	now := date.Now(r).Unix()
+	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
+		currentUser, err := model.Find[models.User](ctx, user.ID)
+		if err != nil {
+			return err
+		}
+		if err := auth.AuthorizeFor(ctx, &currentUser, models.CreatePersonalAccessToken(confirmedUser, confirmedAt)); err != nil {
+			return err
+		}
+		current, err := model.Find[models.RegistryPersonalAccessToken](ctx, token.ID)
+		if err != nil {
+			return err
+		}
+		if current.UserID == nil || *current.UserID != user.ID ||
+			current.PausedAt == nil || current.RevokedAt != nil || now >= current.ExpiresAt {
+			return lifecycleConflict("resumed")
+		}
+		changed, err := model.Query[models.RegistryPersonalAccessToken]().
+			WhereEq("id", token.ID).WhereEq("user_id", user.ID).
+			WhereNotNull("paused_at").WhereNull("revoked_at").WhereGt("expires_at", now).
+			Update(ctx, db.Values{"paused_at": nil})
+		if err != nil {
+			return err
+		}
+		if changed != 1 {
+			return lifecycleConflict("resumed")
+		}
+		return actions.AuditAuthentication(ctx, fmt.Sprint(user.ID), token.ID, "pat.resumed", "success")
+	})
+	if err != nil {
+		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(user.ID), token.ID, "pat.resumed", "rejected"); auditErr != nil {
+			return web.Fail(auditErr)
+		}
+		return web.Fail(err)
+	}
+	return lifecycleResponse(r, token.ID)
 }

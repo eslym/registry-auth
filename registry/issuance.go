@@ -45,6 +45,16 @@ func (h *Handler) IssueToken(ctx context.Context, parentID, password string, sco
 }
 
 func issueToken(ctx context.Context, parentID, password string, requested []Scope, lifetime time.Duration) (TokenResponse, error) {
+	var response TokenResponse
+	err := db.TransactionWithAttempts(ctx, 3, func(ctx context.Context) error {
+		var err error
+		response, err = issueTokenWithinTransaction(ctx, parentID, password, requested, lifetime)
+		return err
+	})
+	return response, err
+}
+
+func issueTokenWithinTransaction(ctx context.Context, parentID, password string, requested []Scope, lifetime time.Duration) (TokenResponse, error) {
 	now := date.Now(ctx)
 	sum := sha256.Sum256([]byte(password))
 	parent, err := model.Query[models.RegistryPersonalAccessToken]().
@@ -55,7 +65,7 @@ func issueToken(ctx context.Context, parentID, password string, requested []Scop
 	if err != nil {
 		return TokenResponse{}, fmt.Errorf("read parent credential: %w", err)
 	}
-	if parent.RevokedAt != nil || now.Unix() >= parent.ExpiresAt {
+	if parent.RevokedAt != nil || parent.PausedAt != nil || now.Unix() >= parent.ExpiresAt {
 		return TokenResponse{}, ErrInvalidPAT
 	}
 	user, err := model.Query[models.User]().WhereEq("email", parent.Subject).WhereEq("disabled", false).First(ctx)
@@ -96,7 +106,7 @@ func issueToken(ctx context.Context, parentID, password string, requested []Scop
 		tokenExpiry = parentExpiry
 	}
 	scope := formatScopes(granted)
-	tokenRecord := models.RegistryAccessToken{ID: verifier[:], Subject: parent.Subject, Service: TokenService, ParentID: parentID, ExpiresAt: tokenExpiry.Unix(), ScopeCeiling: scope}
+	tokenRecord := models.RegistryAccessToken{ID: verifier[:], Subject: parent.Subject, Service: TokenService, ParentID: parentID, ParentGeneration: parent.Generation, ExpiresAt: tokenExpiry.Unix(), ScopeCeiling: scope}
 	if err := model.Create(ctx, &tokenRecord); err != nil {
 		return TokenResponse{}, fmt.Errorf("persist bearer: %w", err)
 	}

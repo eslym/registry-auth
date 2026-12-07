@@ -30,6 +30,7 @@ type httpsApplication struct {
 	http         *http.Client
 	clock        *laraveltest.Client
 	databasePath string
+	resources    io.Closer
 }
 
 func newHTTPSApplication(t *testing.T) *httpsApplication {
@@ -71,15 +72,31 @@ func newHTTPSApplicationWithEnv(t *testing.T, extraEnv map[string]string) *https
 	if err != nil {
 		t.Fatal(err)
 	}
+	p := &httpsApplication{origin: origin, http: server.Client(), clock: clock, databasePath: path, resources: resources}
 	t.Cleanup(func() {
-		if err := resources.Close(); err != nil {
-			t.Error(err)
+		if p.resources != nil {
+			if err := p.resources.Close(); err != nil {
+				t.Error(err)
+			}
 		}
 	})
 	server.Config.Handler = app
 	server.StartTLS()
+	p.http = server.Client()
 	t.Cleanup(server.Close)
-	return &httpsApplication{origin: origin, http: server.Client(), clock: clock, databasePath: path}
+	return p
+}
+
+func (p *httpsApplication) restartRegistry(t *testing.T) {
+	t.Helper()
+	if err := p.resources.Close(); err != nil {
+		t.Error(err)
+	}
+	resources, err := services.From(p.clock.Context()).Start(p.clock.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.resources = resources
 }
 
 func freePort(t *testing.T) int {

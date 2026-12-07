@@ -63,6 +63,32 @@ try {
         .getByRole('article', { name: 'browser automation', exact: true })
         .getByText('Inherit current account permissions', { exact: true })
         .waitFor();
+    const automation = page.getByRole('article', { name: 'browser automation', exact: true });
+    page.once('dialog', (dialog) => dialog.accept());
+    const paused = page.waitForResponse(
+        (response) =>
+            response.request().method() === 'POST' &&
+            new URL(response.url()).pathname === `/personal-access-tokens/${id}/pause`,
+    );
+    await automation.getByRole('button', { name: 'Pause browser automation', exact: true }).click();
+    assert.equal((await paused).status(), 200, 'pause updates the PAT');
+    await automation.getByText('Paused — registry access is stopped', { exact: true }).waitFor();
+    const inactive = await page.request.get(`${origin}/api/token?service=registry`, {
+        headers: { Authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}` },
+    });
+    assert.equal(inactive.status(), 401, 'paused PAT secret cannot issue registry access tokens');
+    const resumed = page.waitForResponse(
+        (response) =>
+            response.request().method() === 'POST' &&
+            new URL(response.url()).pathname === `/personal-access-tokens/${id}/resume`,
+    );
+    await automation.getByRole('button', { name: 'Resume browser automation', exact: true }).click();
+    assert.equal((await resumed).status(), 200, 'freshly confirmed owner resumes the PAT');
+    await automation.getByText('Active', { exact: true }).waitFor();
+    const activeAgain = await page.request.get(`${origin}/api/token?service=registry`, {
+        headers: { Authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}` },
+    });
+    assert.equal(activeAgain.status(), 200, 'resume preserves the original PAT secret');
 
     const continued = new Promise<void>((resolve) => commands.once('line', resolve));
     console.log('PAT_READY');
@@ -225,7 +251,7 @@ try {
     assert.equal(adminInspection.status(), 404, 'administrators cannot inspect another owner token');
     await ownerPage.close();
     console.log(
-        'PASS Chromium PAT navigation, expiry bounds, one-time secret, ownership, CEL validation/order, fresh OPAQUE and revocation',
+        'PASS Chromium PAT navigation, expiry bounds, one-time secret, ownership, pause/resume, CEL validation/order, fresh OPAQUE and revocation',
     );
 } finally {
     commands.close();

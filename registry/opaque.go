@@ -61,8 +61,10 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 		Join("registry_personal_access_tokens", "registry_personal_access_tokens.id", "=", "parent_id").
 		Join("users", "users.email", "=", "registry_personal_access_tokens.subject").
 		Select("registry_access_tokens.verifier", "registry_access_tokens.subject", "registry_access_tokens.service", "registry_access_tokens.expires_at",
+			"registry_access_tokens.parent_generation", "registry_personal_access_tokens.generation as current_parent_generation",
 			"registry_access_tokens.scope_ceiling", "registry_personal_access_tokens.scope_ceiling as parent_scope_ceiling",
 			"registry_personal_access_tokens.expires_at as parent_expires_at", "registry_personal_access_tokens.revoked_at as parent_revoked_at",
+			"registry_personal_access_tokens.paused_at as parent_paused_at",
 			"registry_personal_access_tokens.mode as parent_mode", "registry_personal_access_tokens.restriction_rules as parent_restriction_rules",
 			"users.id as user_id", "users.name as user_name").
 		WhereEq("registry_access_tokens.verifier", sum[:]).WhereEq("users.disabled", false).Limit(1).Get[models.RegistryAuthorizationRecord](ctx)
@@ -81,7 +83,8 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 		return fail("invalid_token")
 	}
 	now := date.Now(r.Context()).Unix()
-	if now >= record.ExpiresAt || now >= record.ParentExpiresAt || record.ParentRevokedAt != nil {
+	if now >= record.ExpiresAt || now >= record.ParentExpiresAt || record.ParentRevokedAt != nil ||
+		record.ParentPausedAt != nil || record.ParentGeneration != record.CurrentParentGeneration {
 		return fail("invalid_token")
 	}
 	issuedScopes, err := parseScopes(strings.Fields(record.ScopeCeiling))

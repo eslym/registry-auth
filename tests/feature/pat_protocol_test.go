@@ -72,7 +72,7 @@ func runPATScript(t *testing.T, script, origin, invitation string, advance bool,
 	checked := false
 	var output strings.Builder
 	for scanner.Scan() {
-		if scanner.Text() == "PAT_READY" {
+		if scanner.Text() == "PAT_READY" || scanner.Text() == "PAT_PAUSED" {
 			checkpoint()
 			checked = true
 			if _, err := io.WriteString(stdin, "continue\n"); err != nil {

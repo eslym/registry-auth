@@ -15,6 +15,8 @@ type RegistryPersonalAccessToken struct {
 	ExpiresAt        int64  `json:"expires_at"`
 	ScopeCeiling     string `json:"scope_ceiling"`
 	RevokedAt        *int64 `json:"revoked_at"`
+	PausedAt         *int64 `json:"paused_at"`
+	Generation       int64  `json:"-" db:",default"`
 	UserID           *int64 `json:"-"`
 	Name             string `json:"name" db:",default"`
 	Mode             string `json:"mode" db:",default"`

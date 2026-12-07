@@ -41,6 +41,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Get("/personal-access-tokens", personalaccesstokens.Index)
 		route.Get("/personal-access-tokens/{pat}", personalaccesstokens.Show)
 		route.Delete("/personal-access-tokens/{pat}", personalaccesstokens.Destroy)
+		route.Post("/personal-access-tokens/{pat}/pause", personalaccesstokens.Pause)
+		route.Post("/personal-access-tokens/{pat}/resume", personalaccesstokens.Resume)
 		route.Get("/users", users.Index)
 		route.Post("/users", users.Store)
 		route.Put("/users/{user}", users.Update)

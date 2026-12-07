@@ -6,11 +6,16 @@
     import AppLayout from '../../layouts/AppLayout.svelte';
 
     type Rule = { expression: string; actions: string[] };
-    type Token = { id: string; name: string; expires_at: number; revoked_at: number | null; mode: 'inherit' | 'restricted'; rules: Rule[] };
+    type Token = { id: string; name: string; expires_at: number; revoked_at: number | null; paused_at?: number | null; mode: 'inherit' | 'restricted'; rules: Rule[] };
     type Props = { tokens: Token[]; defaultExpiry: string; maxExpiry: string; freshAuthentication: boolean };
     let { tokens, defaultExpiry, maxExpiry, freshAuthentication }: Props = $props();
     let added = $state<Token[]>([]);
-    let allTokens = $derived([...tokens, ...added.filter((token) => !tokens.some((saved) => saved.id === token.id))]);
+    let pauseOverrides = $state<Record<string, { from: number | null; to: number | null }>>({});
+    let allTokens = $derived([...tokens, ...added.filter((token) => !tokens.some((saved) => saved.id === token.id))].map((token) =>
+        Object.hasOwn(pauseOverrides, token.id) && pauseOverrides[token.id].from === (token.paused_at ?? null)
+            ? { ...token, paused_at: pauseOverrides[token.id].to }
+            : token
+    ));
     let name = $state('');
     let expiry = $state('');
     let mode = $state('');
@@ -25,6 +30,7 @@
     let issued = $state<{ token: Token; secret: string } | null>(null);
     let inspected = $state<Token | null>(null);
     let inspecting = $state<string | null>(null);
+    let lifecycleAction = $state<string | null>(null);
     const revokeForm = useForm({});
     const keyStretching = { 'argon2id-custom': { iterations: 1, memory: 65536, parallelism: 4 } } as const;
 
@@ -94,7 +100,7 @@
             });
             if (response.status === 403) {
                 needsConfirmation = true;
-                error = 'Confirm your password before creating a token.';
+                error = 'Fresh OPAQUE confirmation is required before creating or resuming a token.';
                 return;
             }
             if (!response.ok) {
@@ -138,7 +144,7 @@
     }
 
     function revoke(token: Token) {
-        if (!confirm(`Revoke “${token.name}”? This cannot be undone.`)) return;
+        if (!confirm(`Revoke “${token.name}” permanently? If its secret may have been stolen, revoke it and create a replacement. Revocation cannot be undone.`)) return;
         revokeForm.delete(`/personal-access-tokens/${encodeURIComponent(token.id)}`, {
             onSuccess: () => {
                 added = added.filter((item) => item.id !== token.id);
@@ -147,6 +153,43 @@
             },
             onError: () => { error = 'Unable to revoke this token. Try again.'; },
         });
+    }
+
+    async function changeState(token: Token, action: 'pause' | 'resume') {
+        if (lifecycleAction || token.revoked_at !== null) return;
+        if (action === 'resume' && needsConfirmation) {
+            error = 'Confirm your password with OPAQUE before resuming a token.';
+            return;
+        }
+        if (action === 'pause' && !confirm(`Pause “${token.name}”? It will stop working immediately. Resuming keeps the same secret, but previously issued registry access tokens will never work again.`)) return;
+        lifecycleAction = token.id;
+        error = '';
+        try {
+            const response = await fetch(`/personal-access-tokens/${encodeURIComponent(token.id)}/${action}`, {
+                method: 'POST', headers: headers(), body: JSON.stringify({}),
+            });
+            if (response.status === 403 && action === 'resume') {
+                needsConfirmation = true;
+                error = 'Confirm your password with OPAQUE before resuming a token.';
+                return;
+            }
+            if (!response.ok) throw new Error();
+            const result = await response.json();
+            const updated: Token = result.token ?? result;
+            pauseOverrides = {
+                ...pauseOverrides,
+                [token.id]: {
+                    from: token.paused_at ?? null,
+                    to: updated.paused_at ?? (action === 'pause' ? Math.floor(Date.now() / 1000) : null),
+                },
+            };
+            added = [...added.filter((item) => item.id !== token.id), { ...token, ...updated }];
+            if (inspected?.id === token.id) inspected = { ...inspected, ...updated };
+        } catch {
+            error = `Unable to ${action} this token. Refresh the page and try again.`;
+        } finally {
+            lifecycleAction = null;
+        }
     }
 
     function clearSecret() {
@@ -179,7 +222,7 @@
         {#if needsConfirmation}
             <section aria-labelledby="confirm-heading" class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
                 <h2 id="confirm-heading" class="text-lg font-semibold">Confirm your password</h2>
-                <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">Confirm your password to create a personal access token.</p>
+                <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">Fresh OPAQUE password confirmation is required to create or resume a personal access token.</p>
                 <form onsubmit={confirmPassword} class="mt-4 flex flex-wrap items-end gap-3">
                     <label class="text-sm font-medium">Password<input type="password" autocomplete="current-password" required bind:value={password} class="mt-1 block rounded-md border border-slate-300 bg-white px-3 py-2 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100" /></label>
                     <button disabled={confirming} class="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60 dark:bg-slate-100 dark:text-slate-900">{confirming ? 'Confirming…' : 'Confirm password'}</button>
@@ -215,9 +258,16 @@
             {#each allTokens as token (token.id)}
                 <article aria-label={token.name} class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
                     <div class="flex flex-wrap items-center justify-between gap-3">
-                        <div><h3 class="font-semibold">{token.name}</h3><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">Expires at: <time datetime={new Date(token.expires_at * 1000).toISOString()}>{displayDate(token.expires_at)}</time></p>{#if token.revoked_at !== null}<p class="mt-1 text-sm text-red-700 dark:text-red-300">Revoked</p>{/if}</div>
+                        <div><h3 class="font-semibold">{token.name}</h3><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">Expires at: <time datetime={new Date(token.expires_at * 1000).toISOString()}>{displayDate(token.expires_at)}</time></p>{#if token.revoked_at !== null}<p class="mt-1 text-sm text-red-700 dark:text-red-300">Revoked</p>{:else if token.paused_at != null}<p class="mt-1 font-medium text-amber-700 dark:text-amber-300">Paused — registry access is stopped</p>{:else}<p class="mt-1 font-medium text-green-700 dark:text-green-300">Active</p>{/if}</div>
                         <div class="flex gap-2">
                             <button type="button" aria-label={`Inspect ${token.name}`} disabled={inspecting !== null} onclick={() => inspect(token)} class="rounded-md border border-slate-300 px-3 py-2 text-sm dark:border-slate-600">Inspect</button>
+                            {#if token.revoked_at === null}
+                                {#if token.paused_at != null}
+                                    <button type="button" aria-label={`Resume ${token.name}`} disabled={lifecycleAction !== null || needsConfirmation} onclick={() => changeState(token, 'resume')} class="rounded-md border border-green-300 px-3 py-2 text-sm text-green-800 disabled:opacity-50 dark:border-green-800 dark:text-green-300">Resume</button>
+                                {:else}
+                                    <button type="button" aria-label={`Pause ${token.name}`} disabled={lifecycleAction !== null} onclick={() => changeState(token, 'pause')} class="rounded-md border border-amber-300 px-3 py-2 text-sm text-amber-800 disabled:opacity-50 dark:border-amber-800 dark:text-amber-300">Pause</button>
+                                {/if}
+                            {/if}
                             <button type="button" aria-label={`Revoke ${token.name}`} disabled={token.revoked_at !== null || revokeForm.processing} onclick={() => revoke(token)} class="rounded-md border border-red-200 px-3 py-2 text-sm text-red-700 disabled:opacity-50 dark:border-red-800 dark:text-red-300">Revoke</button>
                         </div>
                     </div>
@@ -243,5 +293,10 @@
                 <p class="rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">No personal access tokens yet.</p>
             {/each}
         </section>
+        <aside class="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100">
+            <h2 class="font-semibold">Pause or replace?</h2>
+            <p class="mt-1">Pause a token for a temporary stop when its secret is still trusted. It keeps the same secret; resuming requires fresh OPAQUE confirmation, and all registry access tokens issued before the pause remain invalid.</p>
+            <p class="mt-2">If you suspect the PAT secret was stolen, revoke it permanently and create a replacement. Do not resume a potentially compromised secret.</p>
+        </aside>
     </div>
 </AppLayout>
