@@ -30,6 +30,7 @@
                 <nav aria-label="Main navigation" class="flex items-center gap-3 text-sm">
                     <Link href="/dashboard" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Home</Link>
                     <Link href="/personal-access-tokens" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Personal access tokens</Link>
+                    <Link href="/profile/password" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Change password</Link>
                     {#if page.props.auth.user.administrator}
                         <Link href="/users" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Users</Link>
                         <Link href="/groups" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Groups</Link>
