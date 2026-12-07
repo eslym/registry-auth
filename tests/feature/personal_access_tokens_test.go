@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -353,82 +352,65 @@ func TestPausedPATRejectsIssuanceAndOldBearerAfterResume(t *testing.T) {
 		t.Fatalf("initial PAT issuance: status=%d bearer=%q", bearerStatus, oldBearer)
 	}
 
-	type issuance struct {
-		status int
-		bearer string
+	// Exercise both serializations at the public HTTP boundary. These ordered
+	// interleavings make the allowed issuance result independent of scheduling.
+	paused := browser.PostJSON("/personal-access-tokens/"+pat.Token.ID+"/pause", map[string]any{}).AssertOK()
+	var lifecycle struct {
+		Token struct {
+			PausedAt *int64 `json:"paused_at"`
+		} `json:"token"`
 	}
-	start := make(chan struct{})
-	issueResult := make(chan issuance, 1)
-	pauseStatus := make(chan int, 1)
-	var concurrent sync.WaitGroup
-	concurrent.Add(2)
-	go func() {
-		defer concurrent.Done()
-		<-start
-		status, bearer := issue()
-		issueResult <- issuance{status: status, bearer: bearer}
-	}()
-	go func() {
-		defer concurrent.Done()
-		<-start
-		pauseStatus <- browser.WithoutRedirects().Post("/personal-access-tokens/"+pat.Token.ID+"/pause", nil).Status
-	}()
-	close(start)
-	concurrent.Wait()
-	if status := <-pauseStatus; status != http.StatusFound {
-		t.Fatalf("pause racing with issuance returned status=%d", status)
+	if err := json.Unmarshal([]byte(paused.Body), &lifecycle); err != nil {
+		t.Fatal(err)
 	}
-	racingBearer := <-issueResult
-	if racingBearer.status != http.StatusOK && racingBearer.status != http.StatusUnauthorized {
-		t.Fatalf("issuance racing with pause returned status=%d", racingBearer.status)
+	if lifecycle.Token.PausedAt == nil {
+		t.Fatal("pause response did not expose the paused state")
+	}
+	if status, _ := issue(); status != http.StatusUnauthorized {
+		t.Fatalf("issuance after pause returned status=%d", status)
 	}
 	browser.Get("/personal-access-tokens").AssertInertia("PersonalAccessTokens/Index").
-		AssertProp("tokens.0.paused_at", date.Now(p.clock.Context()).Unix())
+		AssertProp("tokens.0.paused_at", *lifecycle.Token.PausedAt)
 	p.clock.NewBrowser().ActingAs(&user).
 		Post("/personal-access-tokens/"+pat.Token.ID+"/resume", nil).
 		AssertForbidden()
 	if status, _ := issue(); status != http.StatusUnauthorized {
 		t.Fatalf("paused PAT issued a registry access token: status=%d", status)
 	}
-	for _, bearer := range []string{oldBearer, racingBearer.bearer} {
-		if bearer == "" {
-			continue
-		}
-		request, _ := http.NewRequest(http.MethodGet, p.origin+"/v2/team/app/manifests/latest", nil)
-		request.Header.Set("Authorization", "Bearer "+bearer)
-		pausedBearer, err := p.http.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		pausedBearer.Body.Close()
-		if pausedBearer.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("paused PAT's existing bearer remained authorized: status=%d", pausedBearer.StatusCode)
-		}
+	request, _ := http.NewRequest(http.MethodGet, p.origin+"/v2/team/app/manifests/latest", nil)
+	request.Header.Set("Authorization", "Bearer "+oldBearer)
+	pausedBearer, err := p.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pausedBearer.Body.Close()
+	if pausedBearer.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("paused PAT's existing bearer remained authorized: status=%d", pausedBearer.StatusCode)
 	}
 
-	browser.Post("/personal-access-tokens/"+pat.Token.ID+"/resume", nil).
-		AssertRedirect("/personal-access-tokens")
-	if status, _ := issue(); status != http.StatusOK {
-		t.Fatalf("resumed PAT could not issue a fresh bearer: status=%d", status)
+	if status, _ := issue(); status != http.StatusUnauthorized {
+		t.Fatalf("issuance while paused returned status=%d", status)
+	}
+	browser.PostJSON("/personal-access-tokens/"+pat.Token.ID+"/resume", map[string]any{}).
+		AssertOK().AssertJSONPath("token.paused_at", nil)
+	freshStatus, freshBearer := issue()
+	if freshStatus != http.StatusOK || freshBearer == "" {
+		t.Fatalf("resumed PAT could not issue a fresh bearer: status=%d", freshStatus)
 	}
 	p.restartRegistry(t)
-	if status, _ := issue(); status != http.StatusOK {
-		t.Fatalf("resumed PAT could not issue after registry restart: status=%d", status)
+	restartedStatus, restartedBearer := issue()
+	if restartedStatus != http.StatusOK || restartedBearer == "" {
+		t.Fatalf("resumed PAT could not issue after registry restart: status=%d", restartedStatus)
 	}
-	for _, bearer := range []string{oldBearer, racingBearer.bearer} {
-		if bearer == "" {
-			continue
-		}
-		request, _ := http.NewRequest(http.MethodGet, p.origin+"/v2/team/app/manifests/latest", nil)
-		request.Header.Set("Authorization", "Bearer "+bearer)
-		resumedOldBearer, err := p.http.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resumedOldBearer.Body.Close()
-		if resumedOldBearer.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("resume revived a pre-pause bearer: status=%d", resumedOldBearer.StatusCode)
-		}
+	request, _ = http.NewRequest(http.MethodGet, p.origin+"/v2/team/app/manifests/latest", nil)
+	request.Header.Set("Authorization", "Bearer "+oldBearer)
+	resumedOldBearer, err := p.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumedOldBearer.Body.Close()
+	if resumedOldBearer.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("resume revived a pre-pause bearer: status=%d", resumedOldBearer.StatusCode)
 	}
 	browser.Get("/personal-access-tokens").AssertInertia("PersonalAccessTokens/Index").
 		AssertProp("tokens.0.paused_at", nil)

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"go.laravel.com/auth"
@@ -256,7 +255,7 @@ func Pause(r *web.Request) *web.Response {
 }
 
 func lifecycleResponse(r *web.Request, id string) *web.Response {
-	if !strings.Contains(r.Header.Get("Accept"), "application/json") {
+	if !r.ExpectsJSON() {
 		return web.Redirect("/personal-access-tokens")
 	}
 	token, err := model.Find[models.RegistryPersonalAccessToken](r, id)
