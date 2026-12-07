@@ -31,11 +31,17 @@ func Web(route *routing.Router, cfg *config.Config) {
 	})
 	route.Middleware(appmiddleware.BrowserAuthHeaders{}, auth.Authenticate{}).Group(func(route *routing.Router) {
 		route.Get("/dashboard", dashboard.Show).Name("dashboard")
+		route.Get("/profile/password", authhandlers.ShowPasswordChange)
 		route.Get("/audit", audit.Index)
 		route.Post("/logout", authhandlers.Logout)
 		route.Middleware(middleware.ThrottlePerMinute(30).WithBucket("credential-confirmation")).Group(func(route *routing.Router) {
 			route.Post("/credential-confirmation-requests", authhandlers.StartCredentialConfirmation).Limits(web.Limits{Body: 4096})
 			route.Post("/credential-confirmation", authhandlers.ConfirmCredential).Limits(web.Limits{Body: 4096})
+		})
+		route.Middleware(middleware.ThrottlePerMinute(30).WithBucket("password-change")).Group(func(route *routing.Router) {
+			route.Post("/password-change-requests", authhandlers.StartPasswordChange).Limits(web.Limits{Body: 4096})
+			route.Post("/password-change-registration-requests", authhandlers.StartPasswordChangeRegistration).Limits(web.Limits{Body: 4096})
+			route.Post("/password-change", authhandlers.ChangePassword).Limits(web.Limits{Body: 12_288})
 		})
 		route.Post("/personal-access-tokens", personalaccesstokens.Store)
 		route.Get("/personal-access-tokens", personalaccesstokens.Index)

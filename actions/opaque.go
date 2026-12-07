@@ -11,6 +11,7 @@ import (
 	"go.laravel.com/crypt"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/hash"
 	"go.laravel.com/model"
 
 	"app/models"
@@ -89,6 +90,14 @@ func Enroll(ctx context.Context, invitation, value string) error {
 }
 
 func LoginResponse(ctx context.Context, email, value, binding string) (ProtocolMessage, error) {
+	return loginResponse(ctx, email, value, binding, "login")
+}
+
+func PasswordChangeResponse(ctx context.Context, email, value, binding string) (ProtocolMessage, error) {
+	return loginResponse(ctx, email, value, binding, "password.changed")
+}
+
+func loginResponse(ctx context.Context, email, value, binding, event string) (ProtocolMessage, error) {
 	server, err := opaqueServer(ctx)
 	if err != nil {
 		return ProtocolMessage{}, err
@@ -109,7 +118,7 @@ func LoginResponse(ctx context.Context, email, value, binding string) (ProtocolM
 	}
 	start, err := server.StartLogin(identifier, registrationRecord, value)
 	if err != nil {
-		return ProtocolMessage{}, rejectAuthentication(ctx, "unknown", "login")
+		return ProtocolMessage{}, rejectAuthentication(ctx, "unknown", event)
 	}
 	encrypted, err := crypt.EncryptString(ctx, start.ServerLoginState)
 	if err != nil {
@@ -136,6 +145,17 @@ func LoginResponse(ctx context.Context, email, value, binding string) (ProtocolM
 }
 
 func FinishLogin(ctx context.Context, tx, value, binding string) (*models.User, error) {
+	user, err := finishLogin(ctx, tx, value, binding)
+	if err != nil {
+		return nil, rejectAuthentication(ctx, "unknown", "login")
+	}
+	if err := AuditAuthentication(ctx, strconv.FormatInt(user.ID, 10), strconv.FormatInt(user.ID, 10), "login", "success"); err != nil {
+		return nil, errors.New("authentication unavailable")
+	}
+	return user, nil
+}
+
+func finishLogin(ctx context.Context, tx, value, binding string) (*models.User, error) {
 	var pending models.OpaqueLoginRequest
 	err := db.Transaction(ctx, func(ctx context.Context) error {
 		now := date.Now(ctx).Unix()
@@ -166,16 +186,72 @@ func FinishLogin(ctx context.Context, tx, value, binding string) (*models.User, 
 		return nil, errors.New("authentication unavailable")
 	}
 	if _, err := server.FinishLogin(state, value); err != nil || pending.UserID == nil {
-		return nil, rejectAuthentication(ctx, "unknown", "login")
+		return nil, ErrAuthentication
 	}
 	user, err := model.Query[models.User]().WhereEq("id", *pending.UserID).WhereEq("disabled", false).First(ctx)
 	if err != nil {
-		return nil, rejectAuthentication(ctx, "unknown", "login")
-	}
-	if err := AuditAuthentication(ctx, strconv.FormatInt(user.ID, 10), strconv.FormatInt(user.ID, 10), "login", "success"); err != nil {
-		return nil, errors.New("authentication unavailable")
+		return nil, ErrAuthentication
 	}
 	return &user, nil
+}
+
+func PasswordChangeRegistrationResponse(ctx context.Context, userID int64, value string) (ProtocolMessage, error) {
+	server, err := opaqueServer(ctx)
+	if err != nil {
+		return ProtocolMessage{}, err
+	}
+	id := strconv.FormatInt(userID, 10)
+	response, err := server.CreateRegistrationResponse(id, value)
+	if err != nil {
+		return ProtocolMessage{}, rejectAuthentication(ctx, id, "password.changed")
+	}
+	return ProtocolMessage{Value: response}, nil
+}
+
+func ChangePassword(ctx context.Context, userID int64, tx, value, binding, registrationRecord string) error {
+	target := strconv.FormatInt(userID, 10)
+	server, err := opaqueServer(ctx)
+	if err == nil {
+		err = server.ValidateRegistrationRecord(registrationRecord)
+	}
+	if err != nil {
+		return rejectAuthentication(ctx, target, "password.changed")
+	}
+
+	user, err := finishLogin(ctx, tx, value, binding)
+	if err != nil || user.ID != userID {
+		return rejectAuthentication(ctx, target, "password.changed")
+	}
+	opaqueOnlyPassword := NewOpaqueOnlyPassword()
+	passwordHash, err := hash.Make(ctx, opaqueOnlyPassword)
+	if err != nil {
+		if auditErr := AuditAuthentication(ctx, target, target, "password.changed", "rejected"); auditErr != nil {
+			return errors.New("could not record password change outcome")
+		}
+		return errors.New("could not update password credentials")
+	}
+
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		changed, err := model.Query[models.User]().
+			WhereEq("id", userID).
+			WhereEq("opaque_record", *user.OpaqueRecord).
+			WhereEq("disabled", false).
+			Update(ctx, db.Values{"opaque_record": registrationRecord, "password": passwordHash})
+		if err != nil {
+			return err
+		}
+		if changed != 1 {
+			return ErrAuthentication
+		}
+		return AuditAuthentication(ctx, target, target, "password.changed", "success")
+	})
+	if err != nil {
+		if auditErr := AuditAuthentication(ctx, target, target, "password.changed", "rejected"); auditErr != nil {
+			return errors.New("could not record password change outcome")
+		}
+		return errors.New("could not update password credentials")
+	}
+	return nil
 }
 
 func invitedUser(ctx context.Context, invitation string) (int64, error) {

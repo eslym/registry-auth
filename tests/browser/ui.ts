@@ -12,19 +12,27 @@ const origin = process.env.TEST_ORIGIN!;
 const authResponses: string[] = [];
 const opaqueSecrets: string[] = [];
 const isOpaqueRequest = (url: string) =>
-    /\/(enrollment-requests|enroll|login-requests|login)$/.test(new URL(url).pathname);
+    /\/(enrollment-requests|enroll|login-requests|login|password-change-requests|password-change-registration-requests|password-change)$/.test(
+        new URL(url).pathname,
+    );
 page.on('pageerror', (error) => console.error(`PAGE_ERROR: ${error.stack}`));
 page.on('request', (request) => {
     if (!isOpaqueRequest(request.url())) return;
     try {
-        const value = request.postDataJSON()?.value;
-        if (typeof value === 'string') opaqueSecrets.push(value);
+        const body = request.postDataJSON();
+        for (const value of [body?.value, body?.registration_record]) {
+            if (typeof value === 'string') opaqueSecrets.push(value);
+        }
     } catch {
         // Some malformed requests intentionally have no JSON body.
     }
 });
 page.on('response', (response) => {
-    if (/\/enrollment-requests$|\/enroll$/.test(response.url())) {
+    if (
+        /\/(enrollment-requests|enroll|password-change-requests|password-change-registration-requests)$/.test(
+            new URL(response.url()).pathname,
+        )
+    ) {
         authResponses.push(`${new URL(response.url()).pathname}:${response.status()}`);
         void response
             .json()
@@ -238,6 +246,45 @@ try {
     await ordinaryPage.getByLabel('Password').fill('ordinary user password');
     await ordinaryPage.getByRole('button', { name: 'Sign in' }).click();
     await ordinaryPage.waitForURL('**/dashboard');
+    ordinaryPage.on('request', (request) => {
+        if (!isOpaqueRequest(request.url())) return;
+        try {
+            const body = request.postDataJSON();
+            for (const value of [body?.value, body?.registration_record]) {
+                if (typeof value === 'string') opaqueSecrets.push(value);
+            }
+        } catch {
+            // Non-JSON requests carry no OPAQUE protocol values.
+        }
+    });
+    ordinaryPage.on('response', (response) => {
+        if (
+            !/\/(password-change-requests|password-change-registration-requests)$/.test(
+                new URL(response.url()).pathname,
+            )
+        )
+            return;
+        void response
+            .json()
+            .then((body: { value?: unknown }) => {
+                if (typeof body.value === 'string') opaqueSecrets.push(body.value);
+            })
+            .catch(() => {});
+    });
+    await ordinaryPage.goto(`${origin}/profile/password`);
+    await ordinaryPage.getByRole('heading', { name: 'Change password' }).waitFor();
+    await ordinaryPage.getByLabel('Current password').fill('incorrect ordinary password');
+    await ordinaryPage.locator('#new-password').fill('ordinary user password changed');
+    await ordinaryPage.locator('#confirmation').fill('ordinary user password changed');
+    await ordinaryPage.getByRole('button', { name: 'Change password' }).click();
+    await ordinaryPage.getByRole('alert').filter({ hasText: 'Unable to change your password.' }).waitFor();
+    await ordinaryPage.getByLabel('Current password').fill('ordinary user password');
+    await ordinaryPage.locator('#new-password').fill('ordinary user password changed');
+    await ordinaryPage.locator('#confirmation').fill('ordinary user password changed');
+    await ordinaryPage.getByRole('button', { name: 'Change password' }).click();
+    await ordinaryPage.getByRole('status').filter({ hasText: 'Password changed.' }).waitFor();
+    await ordinaryPage.goto(`${origin}/dashboard`);
+    await ordinaryPage.getByRole('heading', { name: 'Welcome back, Ordinary User' }).waitFor();
     assert.equal(await ordinaryPage.getByRole('link', { name: 'Groups', exact: true }).count(), 0);
     assert.equal(await ordinaryPage.getByRole('link', { name: 'Security audit', exact: true }).count(), 0);
     const deniedAdminPage = await ordinaryPage.goto(`${origin}/users`);
@@ -684,7 +731,13 @@ try {
     );
     assert.ok(await rejectedUpdateRow.locator('time').getAttribute('datetime'), 'audit event time is available');
     const auditText = await page.locator('tbody').innerText();
-    for (const secret of ['correct horse registry staple', inviteUrl.hash.slice(1), ...opaqueSecrets]) {
+    for (const secret of [
+        'correct horse registry staple',
+        'ordinary user password',
+        'ordinary user password changed',
+        inviteUrl.hash.slice(1),
+        ...opaqueSecrets,
+    ]) {
         assert.ok(
             !auditText.includes(secret),
             'audit history does not expose passwords, enrollment invitations, or OPAQUE protocol secrets',
@@ -696,6 +749,7 @@ try {
         'groups.created',
         'group_authorization_rules.updated',
         'group_memberships.updated',
+        'password.changed',
     ]) {
         assert.ok(auditText.includes(event), `audit history includes ${event} after the process restart`);
     }
