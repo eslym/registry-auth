@@ -37,6 +37,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Get("/anonymous-policy", anonymouspolicy.Edit)
 		route.Put("/anonymous-policy", anonymouspolicy.Update)
 		route.Post("/anonymous-policy/preview", anonymouspolicy.Preview)
+		route.Post("/anonymous-policy/preview-catalog", anonymouspolicy.PreviewCatalog)
 		route.Post("/logout", authhandlers.Logout)
 		route.Middleware(middleware.ThrottlePerMinute(30).WithBucket("credential-confirmation")).Group(func(route *routing.Router) {
 			route.Post("/credential-confirmation-requests", authhandlers.StartCredentialConfirmation).Limits(web.Limits{Body: 4096})

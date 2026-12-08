@@ -47,3 +47,7 @@ func EvaluateAnonymous(rules []AuthorizationRule, resource Resource) (Authorizat
 		Credential: Credential{Kind: "anonymous"},
 	})
 }
+
+func AnonymousCatalogAllowed(enabled bool, actions []string) bool {
+	return enabled && containsAction(actions, "*")
+}

@@ -62,7 +62,7 @@ func (h *Handler) IssueAnonymousToken(ctx context.Context, scopes []string) (Tok
 	for _, scope := range requested {
 		switch {
 		case scope.Type == "registry" && scope.Name == "catalog":
-			if policy.CatalogEnabled && containsAction(scope.Actions, "*") {
+			if AnonymousCatalogAllowed(policy.CatalogEnabled, scope.Actions) {
 				granted = append(granted, Scope{Type: scope.Type, Name: scope.Name, Actions: []string{"*"}})
 			}
 		case scope.Type == "repository":

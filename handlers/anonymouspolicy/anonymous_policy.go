@@ -20,12 +20,13 @@ import (
 
 type UpdateInput struct {
 	AuthorizationRules []registry.AuthorizationRule `json:"rules"`
-	CatalogEnabled     bool                         `json:"catalog_enabled"`
+	CatalogEnabled     *bool                        `json:"catalog_enabled"`
 }
 
 func (f *UpdateInput) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.AuthorizationRules, registry.ValidAnonymousAuthorizationRules{}),
+		rule.Field(&f.CatalogEnabled, rule.Required),
 	)
 }
 
@@ -63,14 +64,14 @@ func Update(r *web.Request) *web.Response {
 	err = db.Transaction(r, func(ctx context.Context) error {
 		existing, err := model.Query[models.AnonymousRegistryPolicy]().WhereEq("id", 1).First(ctx)
 		if db.IsNotFound(err) {
-			row := models.AnonymousRegistryPolicy{ID: 1, Rules: string(encoded), CatalogEnabled: input.CatalogEnabled}
+			row := models.AnonymousRegistryPolicy{ID: 1, Rules: string(encoded), CatalogEnabled: *input.CatalogEnabled}
 			if err := model.Create(ctx, &row); err != nil {
 				return fmt.Errorf("create anonymous registry policy: %w", err)
 			}
 		} else if err != nil {
 			return fmt.Errorf("read anonymous registry policy: %w", err)
 		} else if err := model.Update(ctx, &existing, db.Values{
-			"rules": string(encoded), "catalog_enabled": input.CatalogEnabled,
+			"rules": string(encoded), "catalog_enabled": *input.CatalogEnabled,
 		}); err != nil {
 			return fmt.Errorf("save anonymous registry policy: %w", err)
 		}
@@ -116,6 +117,27 @@ func Preview(r *web.Request) *web.Response {
 	allowed := input.ResourceType == "repository" && contains(result.Actions, input.Action)
 	return web.JSON(map[string]any{
 		"matched": result.Matched, "actions": result.Actions, "index": result.Index, "allowed": allowed,
+	})
+}
+
+type PreviewCatalogInput struct {
+	CatalogEnabled *bool `json:"catalog_enabled"`
+}
+
+func (f *PreviewCatalogInput) Rules() validation.Rules {
+	return validation.For(f, rule.Field(&f.CatalogEnabled, rule.Required))
+}
+
+func PreviewCatalog(r *web.Request) *web.Response {
+	if err := auth.Authorize(r, models.AdministerUsers()); err != nil {
+		return web.Fail(err)
+	}
+	input, err := r.Validate[PreviewCatalogInput]()
+	if err != nil {
+		return web.Fail(err)
+	}
+	return web.JSON(map[string]any{
+		"allowed": registry.AnonymousCatalogAllowed(*input.CatalogEnabled, []string{"*"}),
 	})
 }
 

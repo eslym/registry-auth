@@ -16,6 +16,9 @@
     let preview = $state<{ matched: boolean; actions: string[]; index: number } | null>(null);
     let previewError = $state('');
     let previewing = $state(false);
+    let catalogPreview: { allowed: boolean } | null = $state(null);
+    let catalogPreviewError = $state('');
+    let catalogPreviewing = $state(false);
     const form = useForm({ rules: [] as Rule[], catalog_enabled: false });
 
     function save() {
@@ -56,6 +59,26 @@
             previewing = false;
         }
     }
+
+    async function runCatalogPreview() {
+        catalogPreviewing = true;
+        catalogPreview = null;
+        catalogPreviewError = '';
+        try {
+            const response = await fetch('/anonymous-policy/preview-catalog', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                body: JSON.stringify({ catalog_enabled: catalogEnabled })
+            });
+            const result: unknown = await response.json();
+            if (!response.ok) throw new Error('Catalog permission preview is unavailable.');
+            catalogPreview = result as typeof catalogPreview;
+        } catch (error) {
+            catalogPreviewError = error instanceof Error ? error.message : 'Catalog permission preview is unavailable.';
+        } finally {
+            catalogPreviewing = false;
+        }
+    }
 </script>
 
 <svelte:head><title>Anonymous access policy | Registry</title></svelte:head>
@@ -69,11 +92,18 @@
 
         <section aria-labelledby="catalog-heading" class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
             <h2 id="catalog-heading" class="text-lg font-semibold">Repository discovery</h2>
-            <p class="mt-1 text-sm text-slate-600">Catalog permission is separate from pull access. Enabling it lets anonymous clients discover repository names.</p>
+            <p class="mt-1 text-sm text-slate-600">Controls whether anonymous clients can list repository names in the catalog. This does not grant permission to pull repository content; pull access is controlled by the rules below.</p>
             <label class="mt-4 flex items-center gap-3 text-sm font-medium">
                 <input type="checkbox" bind:checked={catalogEnabled} class="h-4 w-4 rounded border-slate-300" />
                 Allow anonymous catalog access
             </label>
+            <div class="mt-4 border-t border-slate-100 pt-4">
+                <h3 class="text-sm font-semibold">Catalog permission preview</h3>
+                <p class="mt-1 text-sm text-slate-600">Checks only the catalog setting above. It does not evaluate repository pull rules.</p>
+                <button type="button" onclick={runCatalogPreview} disabled={catalogPreviewing} class="mt-3 rounded-md border border-slate-300 px-4 py-2 text-sm font-medium disabled:opacity-60">{catalogPreviewing ? 'Checking…' : 'Preview catalog permission'}</button>
+                {#if catalogPreviewError}<p role="alert" class="mt-3 text-sm text-red-700">{catalogPreviewError}</p>{/if}
+                {#if catalogPreview}<p role="status" class={`mt-3 rounded-md border p-3 text-sm ${catalogPreview.allowed ? 'border-emerald-200 bg-emerald-50 text-emerald-950' : 'border-amber-200 bg-amber-50 text-amber-950'}`}>Anonymous catalog access: {catalogPreview.allowed ? 'allowed' : 'denied'}</p>{/if}
+            </div>
         </section>
 
         <section aria-labelledby="rules-heading" class="space-y-4">
@@ -109,7 +139,7 @@
 
         <section class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="preview-heading">
             <h2 id="preview-heading" class="text-lg font-semibold">Anonymous pull preview</h2>
-            <p class="mt-1 text-sm text-slate-600">Tests the draft rules as an anonymous registry client. This preview does not grant access.</p>
+            <p class="mt-1 text-sm text-slate-600">Evaluates the draft pull rules for one repository resource. It does not check catalog permission, and it does not grant access.</p>
             <div class="mt-4 grid gap-4 md:grid-cols-2">
                 <label class="text-sm font-medium">Resource type<input bind:value={resourceType} class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2" /></label>
                 <label class="text-sm font-medium">Resource name<input bind:value={resourceName} class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2" /></label>
