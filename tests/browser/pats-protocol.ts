@@ -158,27 +158,38 @@ try {
         registrationResponse: (await rejectedRegistrationChallenge.json()).value,
         keyStretching,
     }).registrationRecord;
+    const auditEvents = async () => {
+        const response = await browser.get('/audit');
+        assert.equal(response.status(), 200, 'password-change outcomes are visible in the audit');
+        const text = await response.text();
+        const page = JSON.parse(text.match(/<script data-page="app" type="application\/json">(.*?)<\/script>/s)![1]);
+        return { events: page.props.events, text, userID: String(page.props.auth.user.id) };
+    };
+    const beforeRejectedChange = await auditEvents();
+    const rejectedChangeCount = beforeRejectedChange.events.filter(
+        (event: { actor: string; target: string; event: string; outcome: string }) =>
+            event.actor === 'browser' &&
+            event.target === beforeRejectedChange.userID &&
+            event.event === 'password.changed' &&
+            event.outcome === 'rejected',
+    ).length;
     const rejectedChange = await post('/password-change', {
         tx: wrongLoginChallenge.tx,
         value: 'invalid-current-credential-proof',
         registration_record: rejectedRegistrationRecord,
     });
     assert.equal(rejectedChange.status(), 422, 'the server rejects a failed current-credential proof');
-    const rejectedAudit = await browser.get('/audit');
-    assert.equal(rejectedAudit.status(), 200, 'failed password-change outcomes are visible in the audit');
-    const rejectedAuditText = await rejectedAudit.text();
-    const auditPage = JSON.parse(
-        rejectedAuditText.match(/<script data-page="app" type="application\/json">(.*?)<\/script>/s)![1],
-    );
-    assert.ok(
-        auditPage.props.events.some(
+    const afterRejectedChange = await auditEvents();
+    assert.equal(
+        afterRejectedChange.events.filter(
             (event: { actor: string; target: string; event: string; outcome: string }) =>
                 event.actor === 'browser' &&
-                event.target === String(auditPage.props.auth.user.id) &&
+                event.target === afterRejectedChange.userID &&
                 event.event === 'password.changed' &&
                 event.outcome === 'rejected',
-        ),
-        'a failed current-credential proof adds an audit row for browser actor, account target, password-change event, and rejected outcome',
+        ).length,
+        rejectedChangeCount + 1,
+        'the failed current-credential proof adds a new audit row for browser actor, account target, password-change event, and rejected outcome',
     );
     for (const secret of [
         wrongPassword,
@@ -189,7 +200,7 @@ try {
         'invalid-current-credential-proof',
     ]) {
         assert.ok(
-            !rejectedAuditText.includes(secret),
+            !afterRejectedChange.text.includes(secret),
             'the failed password-change audit contains no credentials or protocol messages',
         );
     }
