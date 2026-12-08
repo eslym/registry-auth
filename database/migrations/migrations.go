@@ -16,4 +16,5 @@ var All = []db.Migration{
 	{Name: "2026_12_06_000004_create_group_authorization_rules", Run: createGroupAuthorizationRules},
 	{Name: "2026_12_07_000001_add_pat_management", Run: addPATManagement},
 	{Name: "2026_12_08_000001_add_pat_pause_generation", Run: addPATPauseGeneration},
+	{Name: "2026_12_08_000002_add_account_recovery", Run: addAccountRecovery},
 }

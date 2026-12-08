@@ -55,6 +55,7 @@ func ConfirmCredential(r *web.Request) *web.Response {
 	}
 	r.Session().Put("opaque_confirmed_user", user.ID)
 	r.Session().Put("opaque_confirmed_at", date.Now(r).Unix())
+	r.Session().Put("opaque_confirmed_generation", user.AuthGeneration)
 	return web.JSON(map[string]bool{"confirmed": true})
 }
 
@@ -134,5 +135,6 @@ func ChangePassword(r *web.Request) *web.Response {
 	r.Session().DestroyOtherSessions(strconv.FormatInt(user.ID, 10))
 	r.Session().Put("opaque_confirmed_user", user.ID)
 	r.Session().Put("opaque_confirmed_at", date.Now(r).Unix())
+	r.Session().Put("opaque_confirmed_generation", user.AuthGeneration)
 	return web.JSON(map[string]bool{"changed": true})
 }

@@ -95,7 +95,8 @@ func Index(r *web.Request) *web.Response {
 	}
 	confirmedUser, _ := r.Session().Value[int64]("opaque_confirmed_user")
 	confirmedAt, _ := r.Session().Value[int64]("opaque_confirmed_at")
-	fresh, err := auth.Can(r, models.CreatePersonalAccessToken(confirmedUser, confirmedAt))
+	confirmedGeneration, _ := r.Session().Value[int64]("opaque_confirmed_generation")
+	fresh, err := auth.Can(r, models.CreatePersonalAccessToken(confirmedUser, confirmedAt, confirmedGeneration))
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -110,7 +111,8 @@ func Store(r *web.Request) *web.Response {
 	user := models.CurrentUser(r)
 	confirmedUser, _ := r.Session().Value[int64]("opaque_confirmed_user")
 	confirmedAt, _ := r.Session().Value[int64]("opaque_confirmed_at")
-	if err := auth.Authorize(r, models.CreatePersonalAccessToken(confirmedUser, confirmedAt)); err != nil {
+	confirmedGeneration, _ := r.Session().Value[int64]("opaque_confirmed_generation")
+	if err := auth.Authorize(r, models.CreatePersonalAccessToken(confirmedUser, confirmedAt, confirmedGeneration)); err != nil {
 		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(user.ID), fmt.Sprint(user.ID), "pat.created", "rejected"); auditErr != nil {
 			return web.Fail(auditErr)
 		}
@@ -151,7 +153,7 @@ func Store(r *web.Request) *web.Response {
 		if err != nil {
 			return err
 		}
-		if err := auth.AuthorizeFor(ctx, &current, models.CreatePersonalAccessToken(confirmedUser, confirmedAt)); err != nil {
+		if err := auth.AuthorizeFor(ctx, &current, models.CreatePersonalAccessToken(confirmedUser, confirmedAt, confirmedGeneration)); err != nil {
 			return err
 		}
 		token.Subject = current.Email
@@ -287,7 +289,8 @@ func Resume(r *web.Request) *web.Response {
 	user := models.CurrentUser(r)
 	confirmedUser, _ := r.Session().Value[int64]("opaque_confirmed_user")
 	confirmedAt, _ := r.Session().Value[int64]("opaque_confirmed_at")
-	if err := auth.Authorize(r, models.CreatePersonalAccessToken(confirmedUser, confirmedAt)); err != nil {
+	confirmedGeneration, _ := r.Session().Value[int64]("opaque_confirmed_generation")
+	if err := auth.Authorize(r, models.CreatePersonalAccessToken(confirmedUser, confirmedAt, confirmedGeneration)); err != nil {
 		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(user.ID), token.ID, "pat.resumed", "rejected"); auditErr != nil {
 			return web.Fail(auditErr)
 		}
@@ -299,7 +302,7 @@ func Resume(r *web.Request) *web.Response {
 		if err != nil {
 			return err
 		}
-		if err := auth.AuthorizeFor(ctx, &currentUser, models.CreatePersonalAccessToken(confirmedUser, confirmedAt)); err != nil {
+		if err := auth.AuthorizeFor(ctx, &currentUser, models.CreatePersonalAccessToken(confirmedUser, confirmedAt, confirmedGeneration)); err != nil {
 			return err
 		}
 		current, err := model.Find[models.RegistryPersonalAccessToken](ctx, token.ID)

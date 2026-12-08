@@ -32,10 +32,11 @@ func ManagePersonalAccessToken(token *RegistryPersonalAccessToken) auth.Ability[
 	}
 }
 
-func CreatePersonalAccessToken(confirmedUser, confirmedAt int64) auth.Ability[User] {
+func CreatePersonalAccessToken(confirmedUser, confirmedAt, confirmedGeneration int64) auth.Ability[User] {
 	return func(ctx context.Context, user *User) error {
 		now := date.Now(ctx).Unix()
-		if user.Disabled || user.ID != confirmedUser || confirmedAt <= 0 || confirmedAt > now || now-confirmedAt >= int64((5*time.Minute).Seconds()) {
+		if user.Disabled || user.ID != confirmedUser || user.AuthGeneration != confirmedGeneration ||
+			confirmedAt <= 0 || confirmedAt > now || now-confirmedAt >= int64((5*time.Minute).Seconds()) {
 			return auth.Deny("Confirm your password before creating a personal access token.")
 		}
 		return nil

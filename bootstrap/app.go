@@ -23,6 +23,7 @@ import (
 	"app/database/seeders"
 	"app/jobs"
 	"app/listeners"
+	appmiddleware "app/middleware"
 	"app/models"
 	"app/resources"
 	"app/routes"
@@ -58,6 +59,7 @@ func Options() laravel.Options {
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 			m.Web.Append(middleware.CacheHeaders{NoStore: true}, auth.Session[models.User]{})
+			m.Web.Append(appmiddleware.AuthGeneration{})
 
 			m.Web.Append(inertia.Middleware{
 				Share:          share,

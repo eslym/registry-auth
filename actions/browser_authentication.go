@@ -107,6 +107,21 @@ func NewEnrollmentInvitation(ctx context.Context, userID int64, lifetime time.Du
 	return token, nil
 }
 
+func NewRecoveryInvitation(ctx context.Context, userID int64, lifetime time.Duration) (string, error) {
+	if lifetime <= 0 {
+		return "", errors.New("invitation lifetime must be positive")
+	}
+	token := randomCredential()
+	invitation := models.EnrollmentInvitation{
+		ID: credentialVerifier(token), UserID: userID,
+		ExpiresAt: date.Now(ctx).Add(lifetime).Unix(), Recovery: true,
+	}
+	if err := model.Create(ctx, &invitation); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
 func NewOpaqueOnlyPassword() string {
 	return "OPAQUE-only:" + randomCredential()
 }

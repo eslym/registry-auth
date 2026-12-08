@@ -54,6 +54,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Put("/users/{user}", users.Update)
 		route.Delete("/users/{user}", users.Destroy)
 		route.Post("/users/{user}/invitations", users.Invite)
+		route.Post("/users/{user}/recovery-invitations", users.Recover)
 		route.Get("/users/{user}/authorization-rules", users.EditAuthorizationRules)
 		route.Put("/users/{user}/authorization-rules", users.UpdateAuthorizationRules)
 		route.Post("/users/{user}/authorization-rules/preview", users.PreviewAuthorizationRules)

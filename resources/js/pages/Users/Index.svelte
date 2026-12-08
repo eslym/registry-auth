@@ -13,10 +13,11 @@
         created_at: string;
     };
     type CurrentUser = { id: number; name: string; email: string; administrator: boolean };
-    type Props = { users: User[]; currentUser: CurrentUser; invitationUrl?: string };
-    let { users, currentUser, invitationUrl }: Props = $props();
+    type Props = { users: User[]; currentUser: CurrentUser; invitationUrl?: string; recoveryInvitationUrl?: string };
+    let { users, currentUser, invitationUrl, recoveryInvitationUrl }: Props = $props();
     let createForm = useForm({ name: '', email: '', administrator: false });
     let copied = $state(false);
+    let recoveryCopied = $state(false);
 
     function formError(errors: object, key: string): string | undefined {
         const message: unknown = (errors as Record<string, unknown>)[key];
@@ -30,6 +31,16 @@
             copied = true;
         } catch {
             copied = false;
+        }
+    }
+
+    async function copyRecoveryInvitation() {
+        if (!recoveryInvitationUrl) return;
+        try {
+            await navigator.clipboard.writeText(recoveryInvitationUrl);
+            recoveryCopied = true;
+        } catch {
+            recoveryCopied = false;
         }
     }
 
@@ -54,6 +65,17 @@
                 <div class="mt-3 flex flex-col gap-2 sm:flex-row">
                     <input class="min-w-0 flex-1 rounded-md border border-emerald-300 bg-white px-3 py-2 text-sm" readonly value={invitationUrl} aria-label="One-time invitation URL" />
                     <button type="button" onclick={copyInvitation} class="rounded-md bg-emerald-800 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-900"> {copied ? 'Copied' : 'Copy link'} </button>
+                </div>
+            </section>
+        {/if}
+
+        {#if recoveryInvitationUrl}
+            <section class="rounded-lg border border-amber-200 bg-amber-50 p-5" aria-labelledby="recovery-invitation-heading">
+                <h2 id="recovery-invitation-heading" class="font-semibold text-amber-950">One-time recovery invitation URL</h2>
+                <p class="mt-1 text-sm text-amber-900">Copy and share this link securely. It will not be shown again. The recipient will need to enroll a new credential.</p>
+                <div class="mt-3 flex flex-col gap-2 sm:flex-row">
+                    <input class="min-w-0 flex-1 rounded-md border border-amber-300 bg-white px-3 py-2 text-sm" readonly value={recoveryInvitationUrl} aria-label="One-time recovery invitation URL" />
+                    <button type="button" onclick={copyRecoveryInvitation} class="rounded-md bg-amber-800 px-4 py-2 text-sm font-medium text-white hover:bg-amber-900">{recoveryCopied ? 'Copied' : 'Copy link'}</button>
                 </div>
             </section>
         {/if}

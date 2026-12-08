@@ -81,7 +81,11 @@ func Enroll(ctx context.Context, invitation, value string) error {
 		if updated != 1 {
 			return ErrAuthentication
 		}
-		return AuditAuthentication(ctx, strconv.FormatInt(user.ID, 10), strconv.FormatInt(user.ID, 10), "enrollment", "success")
+		event := "enrollment"
+		if record.Recovery {
+			event = "account.recovery.completed"
+		}
+		return AuditAuthentication(ctx, strconv.FormatInt(user.ID, 10), strconv.FormatInt(user.ID, 10), event, "success")
 	})
 	if err != nil {
 		return rejectAuthentication(ctx, "unknown", "enrollment")
@@ -109,11 +113,16 @@ func loginResponse(ctx context.Context, email, value, binding, event string) (Pr
 	}
 	var id *int64
 	var registrationRecord *string
+	var storedCredentialVerifier *string
+	var authGeneration int64
 	identifier := "unknown:" + strings.ToLower(email)
 	if len(users) == 1 {
 		user := users[0]
 		id = &user.ID
 		registrationRecord = user.OpaqueRecord
+		verifier := credentialVerifier(*user.OpaqueRecord)
+		storedCredentialVerifier = &verifier
+		authGeneration = user.AuthGeneration
 		identifier = strconv.FormatInt(user.ID, 10)
 	}
 	start, err := server.StartLogin(identifier, registrationRecord, value)
@@ -135,7 +144,11 @@ func loginResponse(ctx context.Context, email, value, binding, event string) (Pr
 		if err != nil || count >= 1024 {
 			return errors.New("authentication busy")
 		}
-		pending := models.OpaqueLoginRequest{ID: credentialVerifier(tx), Binding: credentialVerifier(binding), UserID: id, ServerLoginState: encrypted, ExpiresAt: date.Now(ctx).Add(5 * time.Minute).Unix()}
+		pending := models.OpaqueLoginRequest{
+			ID: credentialVerifier(tx), Binding: credentialVerifier(binding), UserID: id,
+			CredentialVerifier: storedCredentialVerifier, AuthGeneration: authGeneration,
+			ServerLoginState: encrypted, ExpiresAt: date.Now(ctx).Add(5 * time.Minute).Unix(),
+		}
 		return model.Create(ctx, &pending)
 	})
 	if err != nil {
@@ -188,8 +201,13 @@ func finishLogin(ctx context.Context, tx, value, binding string) (*models.User, 
 	if _, err := server.FinishLogin(state, value); err != nil || pending.UserID == nil {
 		return nil, ErrAuthentication
 	}
-	user, err := model.Query[models.User]().WhereEq("id", *pending.UserID).WhereEq("disabled", false).First(ctx)
+	user, err := model.Query[models.User]().
+		WhereEq("id", *pending.UserID).WhereEq("disabled", false).
+		WhereEq("auth_generation", pending.AuthGeneration).WhereNotNull("opaque_record").First(ctx)
 	if err != nil {
+		return nil, ErrAuthentication
+	}
+	if pending.CredentialVerifier == nil || credentialVerifier(*user.OpaqueRecord) != *pending.CredentialVerifier {
 		return nil, ErrAuthentication
 	}
 	return &user, nil

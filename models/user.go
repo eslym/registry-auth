@@ -18,6 +18,7 @@ type User struct {
 	Administrator   bool       `json:"administrator" db:",default"`
 	Disabled        bool       `json:"-"`
 	OpaqueRecord    *string    `json:"-"`
+	AuthGeneration  int64      `json:"-" db:",default"`
 	CreatedAt       time.Time  `json:"created_at"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }

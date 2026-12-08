@@ -756,6 +756,36 @@ try {
     await page.goto(`${origin}/dashboard`);
 
     await page.goto(`${origin}/users`);
+    const ordinaryAdminRow = page.locator('tbody tr').nth(ordinaryRowIndex);
+    await ordinaryAdminRow.getByRole('button', { name: 'Issue recovery invitation' }).click();
+    const recoveryInvitationField = page.getByRole('textbox', { name: 'One-time recovery invitation URL' });
+    await recoveryInvitationField.waitFor();
+    const recoveryInvitation = await recoveryInvitationField.inputValue();
+    const revokedSession = await ordinaryPage.goto(`${origin}/dashboard`);
+    assert.equal(
+        revokedSession?.url().endsWith('/login'),
+        true,
+        'administrator recovery revokes the owner web session',
+    );
+    const recoveryPage = await ordinaryPage.goto(recoveryInvitation);
+    assert.equal(recoveryPage?.status(), 200, 'the one-time recovery invitation opens enrollment');
+    await ordinaryPage.getByLabel('Password', { exact: true }).fill('recovered ordinary password');
+    await ordinaryPage.getByLabel('Confirm password').fill('recovered ordinary password');
+    await ordinaryPage.getByRole('button', { name: 'Create account' }).click();
+    await ordinaryPage
+        .getByRole('status')
+        .filter({ hasText: /account is ready/ })
+        .waitFor();
+    await ordinaryPage.waitForURL('**/login');
+    await ordinaryPage.getByLabel('Email').fill('ordinary@example.test');
+    await ordinaryPage.getByLabel('Password').fill('ordinary user password changed');
+    await ordinaryPage.getByRole('button', { name: 'Sign in' }).click();
+    await ordinaryPage.getByRole('alert').filter({ hasText: 'Unable to sign in' }).waitFor();
+    await ordinaryPage.getByLabel('Password').fill('recovered ordinary password');
+    await ordinaryPage.getByRole('button', { name: 'Sign in' }).click();
+    await ordinaryPage.waitForURL('**/dashboard');
+    await ordinaryPage.getByRole('heading', { name: 'Welcome back, Ordinary User' }).waitFor();
+
     await waitForContinue('DELETE_USER_READY');
     page.once('dialog', (dialog) => dialog.accept());
     const deleteResponse = page.waitForResponse(

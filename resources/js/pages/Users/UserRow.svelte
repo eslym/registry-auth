@@ -31,6 +31,7 @@
         lastSyncedUser = user;
     });
     let invitationForm = useForm({});
+    let recoveryInvitationForm = useForm({});
     let deletionForm = useForm({});
 
     function formError(errors: object, key: string): string | undefined {
@@ -40,6 +41,10 @@
 
     function issueInvitation() {
         invitationForm.post(`/users/${user.id}/invitations`);
+    }
+
+    function issueRecoveryInvitation() {
+        recoveryInvitationForm.post(`/users/${user.id}/recovery-invitations`);
     }
 
     function deleteUser() {
@@ -72,6 +77,8 @@
         <Link href={`/users/${user.id}/authorization-rules`} class="block rounded border border-blue-300 px-3 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50">Authorization rules</Link>
         {#if user.enrolled}
             <span class="block text-xs font-medium text-emerald-700">Enrolled</span>
+            <button type="button" onclick={issueRecoveryInvitation} disabled={recoveryInvitationForm.processing} class="block rounded border border-amber-300 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-50">{recoveryInvitationForm.processing ? 'Issuing…' : 'Issue recovery invitation'}</button>
+            {#if formError(recoveryInvitationForm.errors, 'general')}<p role="alert" class="text-xs text-red-700">{formError(recoveryInvitationForm.errors, 'general')}</p>{/if}
         {:else}
             <button type="button" onclick={issueInvitation} disabled={invitationForm.processing} class="block rounded border border-blue-300 px-3 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50 disabled:opacity-50">Issue enrollment invitation</button>
             {#if formError(invitationForm.errors, 'general')}<p role="alert" class="text-xs text-red-700">{formError(invitationForm.errors, 'general')}</p>{/if}

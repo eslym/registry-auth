@@ -275,6 +275,71 @@ func TestBootstrapAdministratorInvitationIsLocalAndOneTime(t *testing.T) {
 	}
 }
 
+func TestLocalAdministratorRecoveryAcrossProcessAndBrowserRestart(t *testing.T) {
+	p := newRegistryProcess(t)
+	bootstrap := exec.CommandContext(t.Context(), p.binary, "laravel", "admin:bootstrap", "--email=admin@example.test")
+	bootstrap.Env = p.env
+	output, err := bootstrap.Output()
+	if err != nil {
+		t.Fatalf("bootstrap administrator: %v", err)
+	}
+	initialInvitation := strings.TrimSpace(string(output))
+	p.start()
+	p.waitHealthy()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	browser := exec.CommandContext(ctx, "bun", "tests/browser/local-recovery.ts")
+	browser.Dir = "../.."
+	browser.Env = append(os.Environ(), "TEST_ORIGIN="+p.origin, "TEST_INVITATION="+initialInvitation)
+	stdin, err := browser.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := browser.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	browser.Stderr = &stderr
+	if err := browser.Start(); err != nil {
+		t.Fatal(err)
+	}
+	scanner := bufio.NewScanner(stdout)
+	if !scanner.Scan() || scanner.Text() != "OLD_SESSION_READY" {
+		_ = browser.Process.Kill()
+		t.Fatalf("initial administrator enrollment and login: %v\n%s", scanner.Err(), stderr.String())
+	}
+
+	recoverCommand := exec.CommandContext(ctx, p.binary, "laravel", "admin:recover", "--email=admin@example.test")
+	recoverCommand.Env = p.env
+	recoveryOutput, err := recoverCommand.CombinedOutput()
+	if err != nil {
+		_ = browser.Process.Kill()
+		t.Fatalf("local break-glass recovery command: %v\n%s", err, recoveryOutput)
+	}
+	recoveryURL := p.origin + "/enroll#" + invitationToken(t, string(recoveryOutput))
+	p.stop()
+	p.start()
+	p.waitHealthy()
+	if _, err := io.WriteString(stdin, recoveryURL+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	var browserOutput strings.Builder
+	for scanner.Scan() {
+		browserOutput.WriteString(scanner.Text() + "\n")
+	}
+	if scanErr, waitErr := scanner.Err(), browser.Wait(); scanErr != nil || waitErr != nil {
+		t.Fatalf("browser recovery flow: scan=%v process=%v\n%s%s", scanErr, waitErr, browserOutput.String(), stderr.String())
+	}
+	for _, secret := range []string{initialInvitation, recoveryURL, "first administrator password", "recovered administrator password"} {
+		if strings.Contains(p.logs(), secret) {
+			t.Fatal("process logs exposed a recovery invitation or password")
+		}
+	}
+	t.Log(browserOutput.String())
+}
+
 func TestConcurrentAdministratorBootstrapCreatesOnlyOneAdministrator(t *testing.T) {
 	p := newRegistryProcess(t)
 	type result struct {

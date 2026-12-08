@@ -51,6 +51,9 @@ func Index(r *web.Request) *web.Response {
 	if invitation, ok := r.Session().Pull[string]("invitation_url"); ok {
 		props["invitationUrl"] = invitation
 	}
+	if invitation, ok := r.Session().Pull[string]("recovery_invitation_url"); ok {
+		props["recoveryInvitationUrl"] = invitation
+	}
 	return inertia.Render("Users/Index", props)
 }
 
