@@ -34,6 +34,11 @@ try {
             registrationResponse: challenge.value,
             keyStretching,
         });
+        const failedEnrollment = await browser.post('/enroll', {
+            data: { invitation, value: 'not-an-opaque-record' },
+            headers,
+        });
+        assert.equal(failedEnrollment.status(), 422, 'an invalid OPAQUE proof cannot enroll the account');
         const response = await browser.post('/enroll', {
             data: { invitation, value: finish.registrationRecord },
             headers,

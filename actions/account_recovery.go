@@ -19,13 +19,20 @@ var (
 )
 
 func IssueRecoveryInvitation(ctx context.Context, actor, target *models.User, lifetime time.Duration) (string, error) {
+	return issueRecoveryInvitation(ctx, actor, target, lifetime, false)
+}
+
+func issueRecoveryInvitation(ctx context.Context, actor, target *models.User, lifetime time.Duration, localRecovery bool) (string, error) {
 	var invitation string
 	err := db.TransactionWithAttempts(ctx, 3, func(ctx context.Context) error {
 		current, err := model.Find[models.User](ctx, target.ID)
 		if err != nil {
 			return err
 		}
-		if current.Disabled || current.OpaqueRecord == nil {
+		if !localRecovery && (current.Disabled || current.OpaqueRecord == nil) {
+			return ErrRecoveryNotEligible
+		}
+		if localRecovery && !current.Administrator {
 			return ErrRecoveryNotEligible
 		}
 		if _, err := model.Query[models.EnrollmentInvitation]().
@@ -50,10 +57,17 @@ func IssueRecoveryInvitation(ctx context.Context, actor, target *models.User, li
 		if _, err := db.Table("sessions").WhereEq("user_id", current.ID).Delete(ctx); err != nil {
 			return err
 		}
-		changed, err := model.Query[models.User]().
-			WhereEq("id", current.ID).WhereEq("auth_generation", current.AuthGeneration).
-			WhereNotNull("opaque_record").
-			Update(ctx, db.Values{"opaque_record": nil, "auth_generation": current.AuthGeneration + 1})
+		query := model.Query[models.User]().
+			WhereEq("id", current.ID).WhereEq("auth_generation", current.AuthGeneration)
+		if !localRecovery {
+			query = query.WhereEq("disabled", false).WhereNotNull("opaque_record")
+		} else {
+			query = query.WhereEq("administrator", true)
+		}
+		changed, err := query.Update(ctx, db.Values{
+			"opaque_record": nil, "auth_generation": current.AuthGeneration + 1,
+			"disabled": false,
+		})
 		if err != nil {
 			return err
 		}
@@ -67,7 +81,7 @@ func IssueRecoveryInvitation(ctx context.Context, actor, target *models.User, li
 		if err := AuditAuthentication(ctx, actor.Email, current.Email, "account.recovery.invitation_issued", "success"); err != nil {
 			return err
 		}
-		if actor.Email == "local-operator" {
+		if localRecovery {
 			return AuditAuthentication(ctx, actor.Email, current.Email, "account.recovery.local", "success")
 		}
 		return nil
@@ -87,7 +101,7 @@ func IssueRecoveryInvitation(ctx context.Context, actor, target *models.User, li
 
 func RecoverAdministrator(ctx context.Context, email, origin string, lifetime time.Duration) (string, error) {
 	user, err := model.Query[models.User]().WhereEq("email", email).
-		WhereEq("administrator", true).WhereEq("disabled", false).WhereNotNull("opaque_record").First(ctx)
+		WhereEq("administrator", true).First(ctx)
 	if err != nil {
 		if auditErr := AuditAuthentication(ctx, "local-operator", email, "account.recovery.local", "rejected"); auditErr != nil {
 			return "", fmt.Errorf("record rejected local recovery: %w", auditErr)
@@ -98,7 +112,7 @@ func RecoverAdministrator(ctx context.Context, email, origin string, lifetime ti
 		return "", err
 	}
 	localOperator := &models.User{Email: "local-operator"}
-	invitation, err := IssueRecoveryInvitation(ctx, localOperator, &user, lifetime)
+	invitation, err := issueRecoveryInvitation(ctx, localOperator, &user, lifetime, true)
 	if err != nil {
 		return "", err
 	}

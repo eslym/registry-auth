@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -97,6 +98,91 @@ func TestLocalAdministratorRecoveryCommandInvalidatesCredentials(t *testing.T) {
 	client.AssertDatabaseHas("security_audit_events", db.Values{
 		"actor": "local-operator", "target": owner.Email, "event": "account.recovery.local", "outcome": "success",
 	})
+}
+
+func TestLocalAdministratorRecoveryRestoresDisabledOrUnenrolledAdministrator(t *testing.T) {
+	for _, state := range []struct {
+		name     string
+		disabled bool
+		record   *string
+	}{
+		{name: "disabled", disabled: true, record: new("old-record")},
+		{name: "missing credential", record: nil},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			client := tests.New(t)
+			owner := client.Create(factories.User, func(user *models.User) {
+				user.Administrator = true
+				user.Disabled = state.disabled
+				user.OpaqueRecord = state.record
+			})
+
+			client.Command("admin:recover --email=" + owner.Email).
+				AssertSuccessful().
+				AssertOutputContains("/enroll#")
+
+			recovered, err := model.Find[models.User](client.Context(), owner.ID)
+			if err != nil || recovered.Disabled || recovered.OpaqueRecord != nil || recovered.AuthGeneration != owner.AuthGeneration+1 {
+				t.Fatalf("local recovery did not leave the administrator enabled for fresh enrollment: %+v, %v", recovered, err)
+			}
+			client.AssertDatabaseHas("security_audit_events", db.Values{
+				"actor": "local-operator", "target": owner.Email, "event": "account.recovery.local", "outcome": "success",
+			})
+		})
+	}
+}
+
+func TestLocalRecoveryInvitationExpiresAtEnrollmentProtocolBoundary(t *testing.T) {
+	client := tests.New(t)
+	owner := client.Create(factories.User, func(user *models.User) {
+		user.Administrator = true
+		user.OpaqueRecord = new("old-record")
+	})
+	output := client.Command("admin:recover --email=" + owner.Email).AssertSuccessful().Stdout
+	invitation := invitationFromCommand(t, output)
+
+	client.Travel(25 * time.Hour)
+	client.PostJSON("/enrollment-requests", map[string]string{
+		"invitation": invitation,
+		"value":      "valid-shaped-but-not-an-opaque-message",
+	}).AssertUnprocessable().AssertInvalid("invitation")
+
+	recovered, err := model.Find[models.User](client.Context(), owner.ID)
+	if err != nil || recovered.OpaqueRecord != nil {
+		t.Fatalf("expired recovery invitation restored or changed credentials: %+v, %v", recovered, err)
+	}
+}
+
+func TestLocalRecoveryCanReissueAfterInterruptedEnrollment(t *testing.T) {
+	client := tests.New(t)
+	owner := client.Create(factories.User, func(user *models.User) {
+		user.Administrator = true
+		user.OpaqueRecord = new("old-record")
+	})
+	first := invitationFromCommand(t, client.Command("admin:recover --email="+owner.Email).AssertSuccessful().Stdout)
+	second := invitationFromCommand(t, client.Command("admin:recover --email="+owner.Email).AssertSuccessful().Stdout)
+	if first == second {
+		t.Fatal("recovery reissue reused the previous invitation")
+	}
+
+	client.PostJSON("/enrollment-requests", map[string]string{
+		"invitation": first,
+		"value":      "valid-shaped-but-not-an-opaque-message",
+	}).AssertUnprocessable().AssertInvalid("invitation")
+
+	current, err := model.Find[models.User](client.Context(), owner.ID)
+	if err != nil || current.OpaqueRecord != nil || current.AuthGeneration != owner.AuthGeneration+2 {
+		t.Fatalf("reissuing an interrupted recovery did not invalidate prior credentials: %+v, %v", current, err)
+	}
+}
+
+func invitationFromCommand(t *testing.T, output string) string {
+	t.Helper()
+	start := strings.LastIndex(output, "/enroll#")
+	if start < 0 {
+		t.Fatalf("recovery command did not issue an enrollment invitation: %q", output)
+	}
+	return strings.TrimSpace(output[start+len("/enroll#"):])
 }
 
 func TestRecoveryInvalidatesPreviouslyIssuedRegistryBearer(t *testing.T) {
