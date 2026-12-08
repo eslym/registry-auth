@@ -17,12 +17,14 @@ import (
 )
 
 const (
-	MaxExpressionBytes = 4096
-	MaxExpressionDepth = 64
-	MaxEvaluationCost  = 10
-	MaxRules           = 64
-	MaxGroups          = 64
-	MaxAccountRules    = MaxRules * (MaxGroups + 1)
+	AnonymousPrincipalID   = "anonymous"
+	AnonymousPrincipalName = "Anonymous"
+	MaxExpressionBytes     = 4096
+	MaxExpressionDepth     = 64
+	MaxEvaluationCost      = 10
+	MaxRules               = 64
+	MaxGroups              = 64
+	MaxAccountRules        = MaxRules * (MaxGroups + 1)
 )
 
 type Principal struct {
@@ -60,6 +62,18 @@ func (ValidAuthorizationRules) Validate(_ context.Context, field validation.Fiel
 	rules, ok := field.Value.([]AuthorizationRule)
 	if !ok || rules == nil || ValidateRules(rules) != nil {
 		return field.Fail("The :attribute field must contain valid ordered authorization rules.")
+	}
+	return nil
+}
+
+type ValidAnonymousAuthorizationRules struct{}
+
+func (ValidAnonymousAuthorizationRules) Implicit() bool { return true }
+
+func (ValidAnonymousAuthorizationRules) Validate(_ context.Context, field validation.Field) error {
+	rules, ok := field.Value.([]AuthorizationRule)
+	if !ok || rules == nil || ValidateAnonymousRules(rules) != nil {
+		return field.Fail("The :attribute field must contain valid anonymous pull rules.")
 	}
 	return nil
 }
@@ -172,6 +186,20 @@ func ValidateRules(rules []AuthorizationRule) error {
 		}
 		if err := validateActions(rule.Actions); err != nil {
 			return fmt.Errorf("rule %d: %w", i+1, err)
+		}
+	}
+	return nil
+}
+
+func ValidateAnonymousRules(rules []AuthorizationRule) error {
+	if err := ValidateRules(rules); err != nil {
+		return err
+	}
+	for i, rule := range rules {
+		for _, action := range rule.Actions {
+			if action != "pull" {
+				return fmt.Errorf("anonymous rule %d may grant only pull", i+1)
+			}
 		}
 	}
 	return nil

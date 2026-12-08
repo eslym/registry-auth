@@ -44,6 +44,69 @@ func (h *Handler) IssueToken(ctx context.Context, parentID, password string, sco
 	return issueToken(h.tokenDB.Context(ctx), parentID, password, requested, h.tokenLifetime)
 }
 
+func (h *Handler) IssueAnonymousToken(ctx context.Context, scopes []string) (TokenResponse, error) {
+	h.requests.RLock()
+	defer h.requests.RUnlock()
+	if h.closed {
+		return TokenResponse{}, fmt.Errorf("registry shutting down")
+	}
+	requested, err := parseScopes(scopes)
+	if err != nil {
+		return TokenResponse{}, ErrInvalidScope
+	}
+	policy, err := ReadAnonymousPolicy(h.tokenDB.Context(ctx))
+	if err != nil {
+		return TokenResponse{}, fmt.Errorf("read anonymous authorization policy: %w", err)
+	}
+	granted := make([]Scope, 0, len(requested))
+	for _, scope := range requested {
+		switch {
+		case scope.Type == "registry" && scope.Name == "catalog":
+			if policy.CatalogEnabled && containsAction(scope.Actions, "*") {
+				granted = append(granted, Scope{Type: scope.Type, Name: scope.Name, Actions: []string{"*"}})
+			}
+		case scope.Type == "repository":
+			result, err := EvaluateAnonymous(policy.Rules, Resource{Type: scope.Type, Name: scope.Name})
+			if err != nil {
+				return TokenResponse{}, fmt.Errorf("evaluate anonymous authorization policy: %w", err)
+			}
+			actions := []string{}
+			if containsAction(result.Actions, "pull") && containsAction(scope.Actions, "pull") {
+				actions = append(actions, "pull")
+			}
+			if len(actions) > 0 {
+				granted = append(granted, Scope{Type: scope.Type, Name: scope.Name, Actions: actions})
+			}
+		}
+	}
+	if len(requested) > 0 && len(granted) == 0 {
+		return TokenResponse{}, ErrInsufficientScope
+	}
+	return h.persistAnonymousToken(ctx, granted)
+}
+
+func (h *Handler) persistAnonymousToken(ctx context.Context, scopes []Scope) (TokenResponse, error) {
+	now := date.Now(ctx)
+	var secret [32]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return TokenResponse{}, fmt.Errorf("generate anonymous bearer: %w", err)
+	}
+	token := base64.RawURLEncoding.EncodeToString(secret[:])
+	verifier := sha256.Sum256([]byte(token))
+	expiry := now.Add(h.tokenLifetime)
+	record := models.RegistryAccessToken{
+		ID: verifier[:], Subject: AnonymousPrincipalID, Service: TokenService,
+		ExpiresAt: expiry.Unix(), ScopeCeiling: formatScopes(scopes),
+	}
+	if err := model.Create(h.tokenDB.Context(ctx), &record); err != nil {
+		return TokenResponse{}, fmt.Errorf("persist anonymous bearer: %w", err)
+	}
+	return TokenResponse{
+		Token: token, AccessToken: token, ExpiresIn: int(expiry.Sub(now).Seconds()),
+		IssuedAt: now.UTC().Format(time.RFC3339), Scope: formatScopes(scopes), Access: scopes,
+	}, nil
+}
+
 func issueToken(ctx context.Context, parentID, password string, requested []Scope, lifetime time.Duration) (TokenResponse, error) {
 	var response TokenResponse
 	err := db.TransactionWithAttempts(ctx, 3, func(ctx context.Context) error {

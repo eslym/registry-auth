@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -57,6 +58,14 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 	}
 	sum := sha256.Sum256([]byte(raw))
 	ctx := c.db.Context(r.Context())
+	anonymous, anonymousErr := model.Query[models.RegistryAccessToken]().
+		WhereEq("verifier", sum[:]).Limit(1).First(ctx)
+	if anonymousErr == nil && anonymous.Subject == AnonymousPrincipalID && anonymous.ParentID == "" {
+		return c.authorizeAnonymous(ctx, anonymous, access, fail)
+	}
+	if anonymousErr != nil && !db.IsNotFound(anonymousErr) {
+		return fail("authorization database unavailable")
+	}
 	records, err := model.Query[models.RegistryAuthorizationRecord]().
 		Join("registry_personal_access_tokens", "registry_personal_access_tokens.id", "=", "parent_id").
 		Join("users", "users.email", "=", "registry_personal_access_tokens.subject").
@@ -113,6 +122,46 @@ func (c *opaqueController) Authorized(r *http.Request, access ...auth.Access) (*
 		}
 	}
 	return &auth.Grant{User: auth.UserInfo{Name: record.Subject}}, nil
+}
+
+func (c *opaqueController) authorizeAnonymous(
+	ctx context.Context,
+	record models.RegistryAccessToken,
+	access []auth.Access,
+	fail func(string) (*auth.Grant, error),
+) (*auth.Grant, error) {
+	if record.Service != c.service || date.Now(ctx).Unix() >= record.ExpiresAt {
+		return fail("invalid_token")
+	}
+	issuedScopes, err := parseScopes(strings.Fields(record.ScopeCeiling))
+	if err != nil {
+		return fail("invalid_token")
+	}
+	policy, err := ReadAnonymousPolicy(ctx)
+	if err != nil {
+		return fail("authorization database unavailable")
+	}
+	for _, requested := range access {
+		if !hasScope(issuedScopes, requested) {
+			return fail("insufficient_scope")
+		}
+		switch {
+		case requested.Resource.Type == "registry" && requested.Resource.Name == "catalog" && requested.Action == "*":
+			if !policy.CatalogEnabled {
+				return fail("insufficient_scope")
+			}
+		case requested.Resource.Type == "repository" && requested.Action == "pull":
+			result, err := EvaluateAnonymous(policy.Rules, Resource{
+				Type: requested.Resource.Type, Name: requested.Resource.Name,
+			})
+			if err != nil || !result.Matched || !containsAction(result.Actions, "pull") {
+				return fail("insufficient_scope")
+			}
+		default:
+			return fail("insufficient_scope")
+		}
+	}
+	return &auth.Grant{User: auth.UserInfo{Name: AnonymousPrincipalName}}, nil
 }
 
 func containsAction(actions []string, action string) bool {

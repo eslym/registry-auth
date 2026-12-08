@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/anonymouspolicy"
 	"app/handlers/audit"
 	authhandlers "app/handlers/auth"
 	"app/handlers/dashboard"
@@ -33,6 +34,9 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Get("/dashboard", dashboard.Show).Name("dashboard")
 		route.Get("/profile/password", authhandlers.ShowPasswordChange)
 		route.Get("/audit", audit.Index)
+		route.Get("/anonymous-policy", anonymouspolicy.Edit)
+		route.Put("/anonymous-policy", anonymouspolicy.Update)
+		route.Post("/anonymous-policy/preview", anonymouspolicy.Preview)
 		route.Post("/logout", authhandlers.Logout)
 		route.Middleware(middleware.ThrottlePerMinute(30).WithBucket("credential-confirmation")).Group(func(route *routing.Router) {
 			route.Post("/credential-confirmation-requests", authhandlers.StartCredentialConfirmation).Limits(web.Limits{Body: 4096})

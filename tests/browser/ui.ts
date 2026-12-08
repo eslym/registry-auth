@@ -90,6 +90,7 @@ try {
     await signIn();
     assert.equal(await page.getByRole('link', { name: 'Home' }).count(), 1);
     assert.equal(await page.getByRole('link', { name: 'Groups', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('link', { name: 'Anonymous access', exact: true }).count(), 1);
     assert.equal(
         await page.evaluate(async () => (await fetch('/v2/')).status),
         401,
@@ -101,6 +102,34 @@ try {
     assert.equal(await page.getByRole('status').innerText(), 'Signed in successfully.');
     await page.locator('header').getByText('Administrator').waitFor();
     assert.equal(await page.getByRole('link', { name: 'Security audit', exact: true }).count(), 1);
+
+    await page.getByRole('link', { name: 'Anonymous access', exact: true }).click();
+    await page.getByRole('heading', { name: 'Anonymous access policy' }).waitFor();
+    await page.getByRole('button', { name: 'Add rule' }).click();
+    const anonymousRule = page.locator('article').first();
+    await anonymousRule.locator('textarea').fill('resource_type == "repository" && glob("public/**", resource_name)');
+    await anonymousRule.getByLabel('Pull repository content').check();
+    await page.getByLabel('Resource name').fill('public/browser');
+    const publicPreview = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === '/anonymous-policy/preview',
+    );
+    await page.getByRole('button', { name: 'Run preview' }).click();
+    assert.equal((await publicPreview).status(), 200, 'anonymous public repository preview runs');
+    await page.getByRole('status').filter({ hasText: 'First match: rule 1' }).waitFor();
+    assert.match(await page.getByRole('status').innerText(), /pull$/);
+    await page.getByLabel('Resource name').fill('private/browser');
+    await page.getByRole('button', { name: 'Run preview' }).click();
+    await page.getByRole('status').filter({ hasText: 'No match — denied' }).waitFor();
+    assert.match(await page.getByRole('status').innerText(), /none \(deny\)/);
+    await page.getByLabel('Allow anonymous catalog access').check();
+    const anonymousPolicySaved = page.waitForResponse(
+        (response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === '/anonymous-policy',
+    );
+    await page.getByRole('button', { name: 'Save policy' }).click();
+    assert.ok((await anonymousPolicySaved).status() < 400, 'anonymous rules and separate catalog permission save');
+    await page.reload();
+    assert.equal(await page.locator('article').count(), 1, 'anonymous rule persists after reload');
+    assert.equal(await page.getByLabel('Allow anonymous catalog access').isChecked(), true);
 
     const commands = createInterface({ input: process.stdin });
     async function waitForContinue(marker: string) {
@@ -287,6 +316,7 @@ try {
     await ordinaryPage.getByRole('heading', { name: 'Welcome back, Ordinary User' }).waitFor();
     assert.equal(await ordinaryPage.getByRole('link', { name: 'Groups', exact: true }).count(), 0);
     assert.equal(await ordinaryPage.getByRole('link', { name: 'Security audit', exact: true }).count(), 0);
+    assert.equal(await ordinaryPage.getByRole('link', { name: 'Anonymous access', exact: true }).count(), 0);
     const deniedAdminPage = await ordinaryPage.goto(`${origin}/users`);
     assert.equal(deniedAdminPage?.status(), 403, 'ordinary users cannot view account administration');
     const deniedRuleEditor = await ordinaryPage.goto(ordinaryRulesHref);
@@ -311,6 +341,8 @@ try {
     assert.equal(deniedRulePreview, 403, 'ordinary users cannot preview account authorization rules');
     const deniedAuditPage = await ordinaryPage.goto(`${origin}/audit`);
     assert.equal(deniedAuditPage?.status(), 403, 'ordinary users cannot inspect security audit history directly');
+    const deniedAnonymousPolicy = await ordinaryPage.goto(`${origin}/anonymous-policy`);
+    assert.equal(deniedAnonymousPolicy?.status(), 403, 'ordinary users cannot open anonymous policy administration');
 
     const ordinaryUserId = Number(ordinaryRulesHref.match(/\/users\/(\d+)\/authorization-rules$/)?.[1]);
     assert.ok(

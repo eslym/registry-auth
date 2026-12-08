@@ -25,9 +25,19 @@ func Show(r *web.Request) *web.Response {
 	}
 	username, password, ok := r.BasicAuth()
 	if !ok || username == "" || password == "" {
-		return web.Text("personal access token required\n").
-			WithStatus(http.StatusUnauthorized).
-			WithHeader("WWW-Authenticate", `Basic realm="registry token service"`)
+		svc := services.From(r)
+		if svc.Registry == nil {
+			return web.Text("personal access token required\n").
+				WithStatus(http.StatusUnauthorized).
+				WithHeader("WWW-Authenticate", `Basic realm="registry token service"`)
+		}
+		if r.Header.Get("Authorization") != "" {
+			return web.Text("personal access token required\n").
+				WithStatus(http.StatusUnauthorized).
+				WithHeader("WWW-Authenticate", `Basic realm="registry token service"`)
+		}
+		response, err := svc.Registry.IssueAnonymousToken(r, query["scope"])
+		return tokenResponse(r, query["scope"], response, err)
 	}
 
 	svc := services.From(r)
@@ -35,12 +45,17 @@ func Show(r *web.Request) *web.Response {
 		return web.Text("token service unavailable\n").WithStatus(http.StatusServiceUnavailable)
 	}
 	response, err := svc.Registry.IssueToken(r, username, password, query["scope"])
+	return tokenResponse(r, query["scope"], response, err)
+}
+
+func tokenResponse(r *web.Request, scopes []string, response registryapp.TokenResponse, err error) *web.Response {
 	if errors.Is(err, registryapp.ErrInvalidScope) {
 		return web.Text("invalid scope\n").WithStatus(http.StatusBadRequest)
 	}
 	if errors.Is(err, registryapp.ErrInsufficientScope) {
+		svc := services.From(r)
 		challenge := fmt.Sprintf(`Bearer realm=%q,service=%q,scope=%q,error="insufficient_scope"`,
-			svc.RegistryConfig.ExternalURL+"/api/token", registryapp.TokenService, strings.Join(query["scope"], " "))
+			svc.RegistryConfig.ExternalURL+"/api/token", registryapp.TokenService, strings.Join(scopes, " "))
 		return web.Text("insufficient_scope\n").
 			WithStatus(http.StatusUnauthorized).
 			WithHeader("WWW-Authenticate", challenge)
