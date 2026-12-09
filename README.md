@@ -80,6 +80,10 @@ key setup work before registry configuration is complete.
 
 ## Routing and lifecycle
 
+See [deployment, backup, and recovery](docs/operations/deployment-and-recovery.md)
+for fresh setup, consistent backup/restore, lockout recovery, maintenance
+recovery, and operational limits.
+
 `/v2/` is a Laravel bare route; `/api/token` is registered in `routes/api.go`
 with its own token controller. Both are outside browser sessions and CSRF.
 Laravel trims trailing slashes; the registry adapter restores the
