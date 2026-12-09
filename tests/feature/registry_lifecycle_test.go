@@ -1,6 +1,8 @@
 package feature_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -158,8 +160,8 @@ func TestDurableMaintenanceBarrierSurvivesCaddyReloadOverlap(t *testing.T) {
 
 	database := openRegistryFixture(t, filepath.Join(process.root, "app.sqlite"))
 	fixtureUpdate(t, database, "registry_maintenance", "id", 1, db.Values{
-		"blocked": true, "ready": true, "actor": "operator",
-		"outcome": "blocked", "updated_at_unix": int64(1_800_000_000),
+		"blocked": false, "ready": false, "actor": "operator",
+		"outcome": "draining", "updated_at_unix": int64(1_800_000_000),
 	})
 	assertProcessStatus(t, process, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusServiceUnavailable)
 
@@ -167,6 +169,104 @@ func TestDurableMaintenanceBarrierSurvivesCaddyReloadOverlap(t *testing.T) {
 	process.waitHealthy()
 	assertProcessStatus(t, process, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusServiceUnavailable)
 	assertProcessStatus(t, process, http.MethodGet, "/v2/", http.StatusUnauthorized)
+}
+
+func TestResumableUploadCanContinueAfterProcessInterruption(t *testing.T) {
+	process := newRegistryProcess(t)
+	seedPATFixture(t, filepath.Join(process.root, "app.sqlite"), "resume-pat", "resume-secret", "resume-user",
+		"repository:resume-fixture:pull,push", time.Now().Add(time.Hour))
+	process.start()
+	process.waitHealthy()
+
+	tokenRequest, err := http.NewRequest(http.MethodGet,
+		process.origin+"/api/token?service=registry&scope=repository:resume-fixture:pull,push", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenRequest.SetBasicAuth("resume-pat", "resume-secret")
+	tokenResponse, err := process.client.Do(tokenRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issued struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(tokenResponse.Body).Decode(&issued); err != nil {
+		t.Fatal(err)
+	}
+	tokenResponse.Body.Close()
+	if tokenResponse.StatusCode != http.StatusOK || issued.Token == "" {
+		t.Fatalf("token issuance failed: status=%d", tokenResponse.StatusCode)
+	}
+
+	start, err := http.NewRequest(http.MethodPost, process.origin+"/v2/resume-fixture/blobs/uploads/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start.Header.Set("Authorization", "Bearer "+issued.Token)
+	startResponse, err := process.client.Do(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadURL := startResponse.Header.Get("Location")
+	startResponse.Body.Close()
+	if uploadURL == "" {
+		t.Fatal("upload initiation did not return a resumable location")
+	}
+	if strings.HasPrefix(uploadURL, "/") {
+		uploadURL = process.origin + uploadURL
+	}
+
+	chunk, err := http.NewRequest(http.MethodPatch, uploadURL, strings.NewReader("first "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk.Header.Set("Authorization", "Bearer "+issued.Token)
+	chunk.Header.Set("Content-Type", "application/octet-stream")
+	chunkResponse, err := process.client.Do(chunk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunkResponse.Body.Close()
+	if chunkResponse.StatusCode != http.StatusAccepted {
+		t.Fatalf("initial chunk returned %d", chunkResponse.StatusCode)
+	}
+	if location := chunkResponse.Header.Get("Location"); location != "" {
+		if strings.HasPrefix(location, "/") {
+			location = process.origin + location
+		}
+		uploadURL = location
+	}
+
+	process.interrupt()
+	process.start()
+	process.waitHealthy()
+
+	content := "first resumed"
+	digest := sha256.Sum256([]byte(content))
+	completeURL, err := url.Parse(uploadURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := completeURL.Query()
+	query.Set("digest", "sha256:"+hex.EncodeToString(digest[:]))
+	completeURL.RawQuery = query.Encode()
+	complete, err := http.NewRequest(http.MethodPut, completeURL.String(),
+		strings.NewReader("resumed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete.Header.Set("Authorization", "Bearer "+issued.Token)
+	complete.Header.Set("Content-Type", "application/octet-stream")
+	completed, err := process.client.Do(complete)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed.Body.Close()
+	if completed.StatusCode != http.StatusCreated {
+		t.Fatalf("resumed upload completion returned %d", completed.StatusCode)
+	}
+	process.stop()
 }
 
 func assertProcessStatus(t *testing.T, process *registryProcess, method, path string, want int) {

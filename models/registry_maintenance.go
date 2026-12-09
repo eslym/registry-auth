@@ -1,5 +1,11 @@
 package models
 
+import (
+	"context"
+
+	"go.laravel.com/auth"
+)
+
 type RegistryMaintenance struct {
 	ID            int64  `json:"id"`
 	Blocked       bool   `json:"blocked"`
@@ -10,3 +16,9 @@ type RegistryMaintenance struct {
 }
 
 func (RegistryMaintenance) TableName() string { return "registry_maintenance" }
+
+func AdministerRegistryMaintenance() auth.Ability[User] {
+	return func(_ context.Context, user *User) error {
+		return auth.Allow(user.Administrator)
+	}
+}

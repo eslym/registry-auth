@@ -1,8 +1,6 @@
 package maintenance
 
 import (
-	"context"
-
 	"go.laravel.com/auth"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
@@ -68,7 +66,5 @@ func Update(r *web.Request) *web.Response {
 }
 
 func authorize(r *web.Request) error {
-	return auth.Authorize(r, func(_ context.Context, user *models.User) error {
-		return auth.Allow(user.Administrator)
-	})
+	return auth.Authorize(r, models.AdministerRegistryMaintenance())
 }

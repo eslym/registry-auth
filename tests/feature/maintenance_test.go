@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"testing"
 	"time"
 
 	"app/database/factories"
 	"app/models"
 	"app/tests"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 )
 
@@ -38,7 +40,7 @@ func TestMaintenanceWaitsForAnAdmittedStreamingUpload(t *testing.T) {
 	app := newHTTPSApplication(t)
 	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
 	seedPATFixture(t, app.databasePath, "drain-pat", "drain-secret", "drain-user",
-		"repository:drain-fixture:pull,push", time.Now().Add(time.Hour))
+		"repository:drain-fixture:pull,push", date.Now(app.clock.Context()).Add(time.Hour))
 
 	tokenRequest, err := http.NewRequest(http.MethodGet,
 		app.origin+"/api/token?service=registry&scope=repository:drain-fixture:pull,push", nil)
@@ -77,12 +79,17 @@ func TestMaintenanceWaitsForAnAdmittedStreamingUpload(t *testing.T) {
 	}
 
 	reader, writer := io.Pipe()
+	t.Cleanup(func() { _ = writer.Close() })
 	chunk, err := http.NewRequest(http.MethodPatch, uploadURL, reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	chunk.Header.Set("Authorization", "Bearer "+token.Token)
 	chunk.Header.Set("Content-Type", "application/octet-stream")
+	chunk.Header.Set("Expect", "100-continue")
+	continueSent := make(chan struct{})
+	trace := &httptrace.ClientTrace{Got100Continue: func() { close(continueSent) }}
+	chunk = chunk.WithContext(httptrace.WithClientTrace(chunk.Context(), trace))
 	uploadDone := make(chan error, 1)
 	go func() {
 		response, err := app.http.Do(chunk)
@@ -94,6 +101,13 @@ func TestMaintenanceWaitsForAnAdmittedStreamingUpload(t *testing.T) {
 		}
 		uploadDone <- err
 	}()
+	select {
+	case <-continueSent:
+	case err := <-uploadDone:
+		t.Fatalf("streaming upload ended before admission was acknowledged: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not begin reading the streaming upload")
+	}
 	if _, err := writer.Write([]byte("a partial upload chunk")); err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +169,60 @@ func TestBlockedRegistryRejectsUploadsAcrossRestartAndPreservesReadChallenges(t 
 		AssertOK().AssertInertia("Admin/Maintenance/Index").AssertProp("blocked", false)
 	app.clock.AssertDatabaseCount("security_audit_events", 2)
 	writeRegistryRequest(t, app, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusUnauthorized)
+}
+
+func TestFailedMaintenanceTransitionPersistsFailClosedState(t *testing.T) {
+	app := newHTTPSApplication(t)
+	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	database := openRegistryFixture(t, app.databasePath)
+	_, err := database.Pool().ExecContext(t.Context(), `CREATE TRIGGER reject_draining BEFORE UPDATE ON registry_maintenance
+		WHEN NEW.outcome = 'draining' BEGIN SELECT RAISE(ABORT, 'simulated transition failure'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "block"}).
+		AssertStatus(500)
+
+	app.clock.ActingAs(&admin).Get("/admin/maintenance/status").AssertOK().
+		AssertJSON(map[string]any{"blocked": true, "ready": false, "outcome": "failed"})
+	app.clock.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor": admin.Email, "target": "registry", "event": "maintenance.failed", "outcome": "failure",
+	})
+	app.restartRegistry(t)
+	writeRegistryRequest(t, app, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusServiceUnavailable)
+}
+
+func TestConcurrentMaintenanceControlsLeaveOneConsistentDurableState(t *testing.T) {
+	app := newHTTPSApplication(t)
+	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	client := app.clock.ActingAs(&admin)
+	controls := make(chan int, 2)
+	for _, action := range []string{"block", "recover"} {
+		action := action
+		go func() {
+			response := client.PostJSON("/admin/maintenance", map[string]string{"action": action})
+			controls <- response.Status
+		}()
+	}
+	for range 2 {
+		if status := <-controls; status != http.StatusOK {
+			t.Errorf("maintenance control returned %d, want %d", status, http.StatusOK)
+		}
+	}
+	status := client.Get("/admin/maintenance/status").AssertOK()
+	var state struct {
+		Blocked bool   `json:"blocked"`
+		Ready   bool   `json:"ready"`
+		Outcome string `json:"outcome"`
+	}
+	if err := json.Unmarshal([]byte(status.Body), &state); err != nil {
+		t.Fatal(err)
+	}
+	if !state.Ready || state.Blocked && state.Outcome != "blocked" || !state.Blocked && state.Outcome != "recovered" {
+		t.Fatalf("concurrent controls left inconsistent state: %+v", state)
+	}
+	app.clock.AssertDatabaseCount("security_audit_events", 2)
 }
 
 func writeRegistryRequest(t *testing.T, app *httpsApplication, method, path string, want int) {

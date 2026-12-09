@@ -335,7 +335,8 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 	handler = &Handler{
 		app: app, tokenDB: pool, tokenLifetime: c.TokenLifetime, cancel: cancel,
 		eventServer: eventServer, eventListener: eventListener, namespace: namespace,
-		status: status, reconcileDone: make(chan struct{}), writesBlocked: maintenance.Blocked,
+		status: status, reconcileDone: make(chan struct{}),
+		writesBlocked: maintenance.Blocked || !maintenance.Ready,
 	}
 	handler.writersDrained = sync.NewCond(&handler.admissionMu)
 	if closer, ok := storageDriver.(io.Closer); ok {
@@ -390,7 +391,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if mutating {
 		state, err := model.Find[models.RegistryMaintenance](h.tokenDB.Context(r.Context()), 1)
 		h.admissionMu.Lock()
-		if err != nil || state.Blocked {
+		if err != nil || state.Blocked || !state.Ready {
 			h.writesBlocked = true
 		}
 		if h.writesBlocked {
@@ -430,7 +431,7 @@ func (h *Handler) SetMaintenance(ctx context.Context, blocked bool, actor string
 
 	updatedAt := date.Now(ctx).Unix()
 
-	update := func(tx context.Context, ready bool, stateOutcome string) error {
+	update := func(tx context.Context, blocked, ready bool, stateOutcome string) error {
 		updated, err := model.Query[models.RegistryMaintenance]().WhereEq("id", 1).Update(tx, db.Values{
 			"blocked": blocked, "ready": ready, "actor": actor,
 			"outcome": stateOutcome, "updated_at_unix": updatedAt,
@@ -454,26 +455,42 @@ func (h *Handler) SetMaintenance(ctx context.Context, blocked bool, actor string
 		}
 		return model.Create(tx, &event)
 	}
-	persistState := func(ready bool, stateOutcome string) error {
+	persistState := func(blocked, ready bool, stateOutcome string) error {
 		return db.Transaction(h.tokenDB.Context(ctx), func(tx context.Context) error {
-			return update(tx, ready, stateOutcome)
+			return update(tx, blocked, ready, stateOutcome)
 		})
 	}
+	persistFailure := func(cause error) error {
+		if err := persistState(true, false, "failed"); err != nil {
+			return errors.Join(cause, fmt.Errorf("persist fail-closed maintenance state: %w", err))
+		}
+		err := db.Transaction(h.tokenDB.Context(ctx), func(tx context.Context) error {
+			event := models.SecurityAuditEvent{
+				Actor: actor, Target: "registry", Event: "maintenance.failed",
+				Outcome: "failure", OccurredAt: updatedAt,
+			}
+			return model.Create(tx, &event)
+		})
+		if err != nil {
+			return errors.Join(cause, fmt.Errorf("audit failed maintenance transition: %w", err))
+		}
+		return cause
+	}
 	if blocked {
-		if err := persistState(false, "draining"); err != nil {
-			return err
+		if err := persistState(true, false, "draining"); err != nil {
+			return persistFailure(err)
 		}
 	}
 	h.waitForWriters()
 
 	err := db.Transaction(h.tokenDB.Context(ctx), func(tx context.Context) error {
-		if err := update(tx, true, finalOutcome); err != nil {
+		if err := update(tx, blocked, true, finalOutcome); err != nil {
 			return err
 		}
 		return audit(tx)
 	})
 	if err != nil {
-		return err
+		return persistFailure(err)
 	}
 	if !blocked {
 		h.admissionMu.Lock()
