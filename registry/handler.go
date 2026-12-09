@@ -25,6 +25,7 @@ import (
 	"github.com/distribution/distribution/v3/registry/storage/driver/factory"
 	_ "github.com/distribution/distribution/v3/registry/storage/driver/filesystem"
 	_ "github.com/distribution/distribution/v3/registry/storage/driver/s3-aws"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/model"
@@ -117,19 +118,24 @@ func ValidatePublicOrigin(origin string) error {
 }
 
 type Handler struct {
-	app           *handlers.App
-	tokenDB       *db.DB
-	tokenLifetime time.Duration
-	requests      sync.RWMutex
-	closed        bool
-	cancel        context.CancelFunc
-	eventServer   *http.Server
-	eventListener net.Listener
-	namespace     distribution.Namespace
-	storageCloser io.Closer
-	reconcileMu   sync.Mutex
-	status        *projectionStatus
-	reconcileDone chan struct{}
+	app            *handlers.App
+	tokenDB        *db.DB
+	tokenLifetime  time.Duration
+	requests       sync.RWMutex
+	admissionMu    sync.Mutex
+	activeWriters  int
+	writesBlocked  bool
+	writersDrained *sync.Cond
+	closed         bool
+	cancel         context.CancelFunc
+	eventServer    *http.Server
+	eventListener  net.Listener
+	namespace      distribution.Namespace
+	storageCloser  io.Closer
+	reconcileMu    sync.Mutex
+	status         *projectionStatus
+	reconcileDone  chan struct{}
+	maintenanceMu  sync.Mutex
 }
 
 type projectionStatus struct {
@@ -239,6 +245,10 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 	if _, err := model.Query[models.RegistryPersonalAccessToken]().Count(registryContext); err != nil {
 		return nil, fmt.Errorf("registry PAT schema unavailable; run migrations before serving: %w", err)
 	}
+	maintenance, err := model.Find[models.RegistryMaintenance](registryContext, 1)
+	if err != nil {
+		return nil, fmt.Errorf("registry maintenance state unavailable; run migrations before serving: %w", err)
+	}
 	eventListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("start registry projection receiver: %w", err)
@@ -325,8 +335,9 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 	handler = &Handler{
 		app: app, tokenDB: pool, tokenLifetime: c.TokenLifetime, cancel: cancel,
 		eventServer: eventServer, eventListener: eventListener, namespace: namespace,
-		status: status, reconcileDone: make(chan struct{}),
+		status: status, reconcileDone: make(chan struct{}), writesBlocked: maintenance.Blocked,
 	}
+	handler.writersDrained = sync.NewCond(&handler.admissionMu)
 	if closer, ok := storageDriver.(io.Closer); ok {
 		handler.storageCloser = closer
 	}
@@ -375,6 +386,22 @@ func (h *Handler) reconcilePeriodically(ctx context.Context) {
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.requests.RLock()
 	defer h.requests.RUnlock()
+	mutating := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
+	if mutating {
+		state, err := model.Find[models.RegistryMaintenance](h.tokenDB.Context(r.Context()), 1)
+		h.admissionMu.Lock()
+		if err != nil || state.Blocked {
+			h.writesBlocked = true
+		}
+		if h.writesBlocked {
+			h.admissionMu.Unlock()
+			http.Error(w, "registry is in maintenance", http.StatusServiceUnavailable)
+			return
+		}
+		h.activeWriters++
+		h.admissionMu.Unlock()
+		defer h.releaseWriter()
+	}
 	if h.closed {
 		http.Error(w, "registry shutting down", http.StatusServiceUnavailable)
 		return
@@ -391,6 +418,86 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.app.ServeHTTP(w, r)
+}
+
+// SetMaintenance persists the barrier before waiting for admitted mutations.
+func (h *Handler) SetMaintenance(ctx context.Context, blocked bool, actor string) error {
+	h.maintenanceMu.Lock()
+	defer h.maintenanceMu.Unlock()
+	h.admissionMu.Lock()
+	h.writesBlocked = true
+	h.admissionMu.Unlock()
+
+	updatedAt := date.Now(ctx).Unix()
+
+	update := func(tx context.Context, ready bool, stateOutcome string) error {
+		updated, err := model.Query[models.RegistryMaintenance]().WhereEq("id", 1).Update(tx, db.Values{
+			"blocked": blocked, "ready": ready, "actor": actor,
+			"outcome": stateOutcome, "updated_at_unix": updatedAt,
+		})
+		if err != nil {
+			return err
+		}
+		if updated != 1 {
+			return fmt.Errorf("registry maintenance state is missing")
+		}
+		return nil
+	}
+	finalOutcome := "recovered"
+	if blocked {
+		finalOutcome = "blocked"
+	}
+	audit := func(tx context.Context) error {
+		event := models.SecurityAuditEvent{
+			Actor: actor, Target: "registry", Event: "maintenance." + finalOutcome,
+			Outcome: "success", OccurredAt: updatedAt,
+		}
+		return model.Create(tx, &event)
+	}
+	persistState := func(ready bool, stateOutcome string) error {
+		return db.Transaction(h.tokenDB.Context(ctx), func(tx context.Context) error {
+			return update(tx, ready, stateOutcome)
+		})
+	}
+	if blocked {
+		if err := persistState(false, "draining"); err != nil {
+			return err
+		}
+	}
+	h.waitForWriters()
+
+	err := db.Transaction(h.tokenDB.Context(ctx), func(tx context.Context) error {
+		if err := update(tx, true, finalOutcome); err != nil {
+			return err
+		}
+		return audit(tx)
+	})
+	if err != nil {
+		return err
+	}
+	if !blocked {
+		h.admissionMu.Lock()
+		h.writesBlocked = false
+		h.admissionMu.Unlock()
+	}
+	return nil
+}
+
+func (h *Handler) releaseWriter() {
+	h.admissionMu.Lock()
+	defer h.admissionMu.Unlock()
+	h.activeWriters--
+	if h.activeWriters == 0 {
+		h.writersDrained.Broadcast()
+	}
+}
+
+func (h *Handler) waitForWriters() {
+	h.admissionMu.Lock()
+	defer h.admissionMu.Unlock()
+	for h.activeWriters > 0 {
+		h.writersDrained.Wait()
+	}
 }
 
 func (h *Handler) close() error {

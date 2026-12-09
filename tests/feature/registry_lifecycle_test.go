@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.laravel.com/db"
 )
 
 func TestRegistryTokenExpiryUsesApplicationClockOverHTTPS(t *testing.T) {
@@ -147,6 +149,40 @@ func TestRegistryProcessReloadAndShutdown(t *testing.T) {
 	process.start()
 	process.waitHealthy()
 	process.stop()
+}
+
+func TestDurableMaintenanceBarrierSurvivesCaddyReloadOverlap(t *testing.T) {
+	process := newRegistryProcess(t)
+	process.start()
+	process.waitHealthy()
+
+	database := openRegistryFixture(t, filepath.Join(process.root, "app.sqlite"))
+	fixtureUpdate(t, database, "registry_maintenance", "id", 1, db.Values{
+		"blocked": true, "ready": true, "actor": "operator",
+		"outcome": "blocked", "updated_at_unix": int64(1_800_000_000),
+	})
+	assertProcessStatus(t, process, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusServiceUnavailable)
+
+	process.reload()
+	process.waitHealthy()
+	assertProcessStatus(t, process, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusServiceUnavailable)
+	assertProcessStatus(t, process, http.MethodGet, "/v2/", http.StatusUnauthorized)
+}
+
+func assertProcessStatus(t *testing.T, process *registryProcess, method, path string, want int) {
+	t.Helper()
+	request, err := http.NewRequest(method, process.origin+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := process.client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != want {
+		t.Fatalf("%s %s: got %d want %d", method, path, response.StatusCode, want)
+	}
 }
 
 func TestRegistryStartupRejectsInvalidStorageSettings(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 	authhandlers "app/handlers/auth"
 	"app/handlers/dashboard"
 	"app/handlers/groups"
+	"app/handlers/maintenance"
 	"app/handlers/personalaccesstokens"
 	"app/handlers/repositories"
 	"app/handlers/users"
@@ -55,6 +56,9 @@ func Web(route *routing.Router, cfg *config.Config) {
 		profile.Post("/tokens/{pat}/resume", personalaccesstokens.Resume)
 		admin := route.Prefix("/admin")
 		admin.Get("/audit", audit.Index)
+		admin.Get("/maintenance", maintenance.Index)
+		admin.Get("/maintenance/status", maintenance.Status)
+		admin.Post("/maintenance", maintenance.Update)
 		admin.Get("/anonymous-access", anonymouspolicy.Edit)
 		admin.Put("/anonymous-access", anonymouspolicy.Update)
 		admin.Post("/anonymous-access/preview", anonymouspolicy.Preview)
