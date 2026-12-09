@@ -51,17 +51,18 @@ func reconcileProjection(ctx context.Context, namespace interface {
 			break
 		}
 	}
-	repositories, err := model.Query[models.RegistryRepository]().Get(database.Context(ctx))
-	if err != nil {
-		return fmt.Errorf("read repository browsing projection: %w", err)
-	}
-	for _, repository := range repositories {
-		if !seenRepositories[repository.Name] && repository.DeletedAt == nil && !repository.ObservedAt.After(now) {
-			if err := markRepositoryDeleted(database.Context(ctx), repository.Name, now); err != nil {
-				return err
-			}
-			if err := markRepositoryContentDeleted(database.Context(ctx), repository.Name, now); err != nil {
-				return err
+	for repositories, err := range model.Query[models.RegistryRepository]().ChunkByID(database.Context(ctx), 100) {
+		if err != nil {
+			return fmt.Errorf("read repository browsing projection: %w", err)
+		}
+		for _, repository := range repositories {
+			if !seenRepositories[repository.Name] && repository.DeletedAt == nil && !repository.ObservedAt.After(now) {
+				if err := markRepositoryDeleted(database.Context(ctx), repository.Name, now); err != nil {
+					return err
+				}
+				if err := markRepositoryContentDeleted(database.Context(ctx), repository.Name, now); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -102,7 +103,7 @@ func reconcileRepository(ctx context.Context, namespace interface {
 			return fmt.Errorf("read tag %q in %q: %w", tag, name, err)
 		}
 		liveTags[tag] = struct{}{}
-		if err := projectTagAssignment(ctx, name, tag, descriptor); err != nil {
+		if err := projectTagAssignmentAt(ctx, name, tag, descriptor, now); err != nil {
 			return err
 		}
 	}
@@ -126,6 +127,14 @@ func reconcileRepository(ctx context.Context, namespace interface {
 		}); err != nil {
 			return err
 		}
+		projected, err := model.Query[models.RegistryManifest]().
+			WhereEq("repository", name).WhereEq("digest", dgst.String()).First(ctx)
+		if err != nil {
+			return err
+		}
+		if projected.DeletedAt != nil && !projected.ObservedAt.Before(now) {
+			return nil
+		}
 		var index struct {
 			Manifests []v1.Descriptor `json:"manifests"`
 		}
@@ -139,25 +148,27 @@ func reconcileRepository(ctx context.Context, namespace interface {
 	}); err != nil {
 		return fmt.Errorf("enumerate manifests for %q: %w", name, err)
 	}
-	existingTags, err := model.Query[models.RegistryTag]().WhereEq("repository", name).Get(ctx)
-	if err != nil {
-		return err
-	}
-	for _, tag := range existingTags {
-		if _, ok := liveTags[tag.Tag]; !ok && tag.DeletedAt == nil && !tag.ObservedAt.After(now) {
-			if err := markTagDeleted(ctx, name, tag.Tag, now); err != nil {
-				return err
+	for existingTags, err := range model.Query[models.RegistryTag]().WhereEq("repository", name).ChunkByID(ctx, 100) {
+		if err != nil {
+			return err
+		}
+		for _, tag := range existingTags {
+			if _, ok := liveTags[tag.Tag]; !ok && tag.DeletedAt == nil && !tag.ObservedAt.After(now) {
+				if err := markTagDeleted(ctx, name, tag.Tag, now); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	existingManifests, err := model.Query[models.RegistryManifest]().WhereEq("repository", name).Get(ctx)
-	if err != nil {
-		return err
-	}
-	for _, manifest := range existingManifests {
-		if !liveManifests[manifest.Digest] && manifest.DeletedAt == nil && !manifest.ObservedAt.After(now) {
-			if err := markManifestDeleted(ctx, name, manifest.Digest, now); err != nil {
-				return err
+	for existingManifests, err := range model.Query[models.RegistryManifest]().WhereEq("repository", name).ChunkByID(ctx, 100) {
+		if err != nil {
+			return err
+		}
+		for _, manifest := range existingManifests {
+			if !liveManifests[manifest.Digest] && manifest.DeletedAt == nil && !manifest.ObservedAt.After(now) {
+				if err := markManifestDeleted(ctx, name, manifest.Digest, now); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -198,39 +209,22 @@ func reconcileReferences(ctx context.Context, repository, parent string, descrip
 }
 
 func markRepositoryContentDeleted(ctx context.Context, repository string, now time.Time) error {
-	tags, err := model.Query[models.RegistryTag]().WhereEq("repository", repository).Get(ctx)
-	if err != nil {
-		return err
-	}
-	for _, tag := range tags {
-		if tag.DeletedAt == nil && !tag.ObservedAt.After(now) {
-			tag.DeletedAt = &now
-			if err := model.Save(ctx, &tag); err != nil {
-				return err
-			}
-		}
-	}
-	manifests, err := model.Query[models.RegistryManifest]().WhereEq("repository", repository).Get(ctx)
-	if err != nil {
-		return err
-	}
-	for _, manifest := range manifests {
-		if manifest.DeletedAt == nil && !manifest.ObservedAt.After(now) {
-			manifest.DeletedAt = &now
-			if err := model.Save(ctx, &manifest); err != nil {
-				return err
-			}
-		}
-		if manifest.ObservedAt.After(now) {
-			continue
-		}
-		references, err := model.Query[models.RegistryManifestReference]().
-			WhereEq("repository", repository).WhereEq("manifest_digest", manifest.Digest).Get(ctx)
+	for tags, err := range model.Query[models.RegistryTag]().WhereEq("repository", repository).ChunkByID(ctx, 100) {
 		if err != nil {
 			return err
 		}
-		for _, reference := range references {
-			if err := model.Delete(ctx, &reference); err != nil {
+		for _, tag := range tags {
+			if err := markTagDeleted(ctx, repository, tag.Tag, now); err != nil {
+				return err
+			}
+		}
+	}
+	for manifests, err := range model.Query[models.RegistryManifest]().WhereEq("repository", repository).ChunkByID(ctx, 100) {
+		if err != nil {
+			return err
+		}
+		for _, manifest := range manifests {
+			if err := markManifestDeleted(ctx, repository, manifest.Digest, now); err != nil {
 				return err
 			}
 		}
@@ -238,7 +232,7 @@ func markRepositoryContentDeleted(ctx context.Context, repository string, now ti
 	return nil
 }
 
-func receiveEvents(database *db.DB) http.Handler {
+func receiveEvents(database *db.DB, status *projectionStatus) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var envelope struct {
 			Events []json.RawMessage `json:"events"`
@@ -255,7 +249,7 @@ func receiveEvents(database *db.DB) http.Handler {
 				return
 			}
 			if err := projectEvent(ctx, event); err != nil {
-				recordProjectionFailure(database)
+				status.set("failed")
 				slog.ErrorContext(r.Context(), "registry browsing projection failed", "action", event.Action, "repository", event.Target.Repository, "status", "failed")
 				http.Error(w, "projection unavailable", http.StatusInternalServerError)
 				return
@@ -266,7 +260,10 @@ func receiveEvents(database *db.DB) http.Handler {
 }
 
 func projectTagAssignment(ctx context.Context, repository, tag string, descriptor v1.Descriptor) error {
-	now := date.Now(ctx)
+	return projectTagAssignmentAt(ctx, repository, tag, descriptor, date.Now(ctx))
+}
+
+func projectTagAssignmentAt(ctx context.Context, repository, tag string, descriptor v1.Descriptor, now time.Time) error {
 	if err := observeRepository(ctx, repository, now); err != nil {
 		return err
 	}
@@ -371,7 +368,7 @@ func observeRepository(ctx context.Context, name string, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("find registry repository projection: %w", err)
 	}
-	if row.ObservedAt.After(now) {
+	if row.ObservedAt.After(now) || row.DeletedAt != nil && !row.ObservedAt.Before(now) {
 		return nil
 	}
 	row.ObservedAt, row.DeletedAt = now, nil
@@ -394,7 +391,7 @@ func observeManifest(ctx context.Context, next models.RegistryManifest) error {
 	if err != nil {
 		return fmt.Errorf("find registry manifest projection: %w", err)
 	}
-	if row.ObservedAt.After(next.ObservedAt) {
+	if row.ObservedAt.After(next.ObservedAt) || row.DeletedAt != nil && !row.ObservedAt.Before(next.ObservedAt) {
 		return nil
 	}
 	row.MediaType, row.Size, row.ObservedAt, row.DeletedAt = next.MediaType, next.Size, next.ObservedAt, nil
@@ -418,7 +415,7 @@ func observeTag(ctx context.Context, repository, tag, digest string, now time.Ti
 	if err != nil {
 		return fmt.Errorf("find registry tag projection: %w", err)
 	}
-	if row.ObservedAt.After(now) {
+	if row.ObservedAt.After(now) || row.DeletedAt != nil && !row.ObservedAt.Before(now) {
 		return nil
 	}
 	row.Digest, row.ObservedAt, row.DeletedAt = digest, now, nil
@@ -466,7 +463,7 @@ func markTagDeleted(ctx context.Context, repository, tag string, now time.Time) 
 	if row.ObservedAt.After(now) {
 		return nil
 	}
-	row.DeletedAt = &now
+	row.ObservedAt, row.DeletedAt = now, &now
 	return model.Save(ctx, &row)
 }
 
@@ -481,28 +478,34 @@ func markManifestDeleted(ctx context.Context, repository, digest string, now tim
 	if row.ObservedAt.After(now) {
 		return nil
 	}
-	row.DeletedAt = &now
+	row.ObservedAt, row.DeletedAt = now, &now
 	if err := model.Save(ctx, &row); err != nil {
 		return err
 	}
-	references, err := model.Query[models.RegistryManifestReference]().
-		WhereEq("repository", repository).WhereEq("manifest_digest", digest).Get(ctx)
-	if err != nil {
-		return fmt.Errorf("find relationships for deleted registry manifest projection: %w", err)
-	}
-	for _, reference := range references {
-		if err := model.Delete(ctx, &reference); err != nil {
-			return err
+	for references, err := range model.Query[models.RegistryManifestReference]().
+		WhereEq("repository", repository).WhereEq("manifest_digest", digest).ChunkByID(ctx, 100) {
+		if err != nil {
+			return fmt.Errorf("find relationships for deleted registry manifest projection: %w", err)
+		}
+		for _, reference := range references {
+			if err := model.Delete(ctx, &reference); err != nil {
+				return err
+			}
 		}
 	}
-	tags, err := model.Query[models.RegistryTag]().WhereEq("repository", repository).WhereEq("digest", digest).Get(ctx)
-	if err != nil {
-		return fmt.Errorf("find tags for deleted registry manifest projection: %w", err)
-	}
-	for _, tag := range tags {
-		tag.DeletedAt = &now
-		if err := model.Save(ctx, &tag); err != nil {
-			return err
+	for tags, err := range model.Query[models.RegistryTag]().
+		WhereEq("repository", repository).WhereEq("digest", digest).ChunkByID(ctx, 100) {
+		if err != nil {
+			return fmt.Errorf("find tags for deleted registry manifest projection: %w", err)
+		}
+		for _, tag := range tags {
+			if tag.ObservedAt.After(now) {
+				continue
+			}
+			tag.ObservedAt, tag.DeletedAt = now, &now
+			if err := model.Save(ctx, &tag); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -519,6 +522,6 @@ func markRepositoryDeleted(ctx context.Context, name string, now time.Time) erro
 	if row.ObservedAt.After(now) {
 		return nil
 	}
-	row.DeletedAt = &now
+	row.ObservedAt, row.DeletedAt = now, &now
 	return model.Save(ctx, &row)
 }

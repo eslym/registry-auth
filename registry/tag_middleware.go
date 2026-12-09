@@ -17,7 +17,11 @@ func init() {
 		if !ok {
 			return nil, fmt.Errorf("application projection requires a database connection")
 		}
-		return &projectionRepository{Repository: repository, database: database}, nil
+		status, ok := options["status"].(*projectionStatus)
+		if !ok {
+			return nil, fmt.Errorf("application projection requires reconciliation status")
+		}
+		return &projectionRepository{Repository: repository, database: database, status: status}, nil
 	}); err != nil {
 		panic(err)
 	}
@@ -26,12 +30,14 @@ func init() {
 type projectionRepository struct {
 	distribution.Repository
 	database *db.DB
+	status   *projectionStatus
 }
 
 func (r *projectionRepository) Tags(ctx context.Context) distribution.TagService {
 	return &projectionTagService{
 		TagService: r.Repository.Tags(ctx),
 		database:   r.database,
+		status:     r.status,
 		repository: r.Named().Name(),
 	}
 }
@@ -39,6 +45,7 @@ func (r *projectionRepository) Tags(ctx context.Context) distribution.TagService
 type projectionTagService struct {
 	distribution.TagService
 	database   *db.DB
+	status     *projectionStatus
 	repository string
 }
 
@@ -47,7 +54,7 @@ func (s *projectionTagService) Tag(ctx context.Context, tag string, descriptor v
 		return err
 	}
 	if err := projectTagAssignment(s.database.Context(ctx), s.repository, tag, descriptor); err != nil {
-		recordProjectionFailure(s.database)
+		s.status.set("failed")
 		slog.ErrorContext(ctx, "registry tag projection failed", "repository", s.repository, "status", "failed")
 	}
 	return nil
@@ -58,7 +65,7 @@ func (s *projectionTagService) Untag(ctx context.Context, tag string) error {
 		return err
 	}
 	if err := projectTagDeletion(s.database.Context(ctx), s.repository, tag); err != nil {
-		recordProjectionFailure(s.database)
+		s.status.set("failed")
 		slog.ErrorContext(ctx, "registry tag deletion projection failed", "repository", s.repository, "status", "failed")
 	}
 	return nil
