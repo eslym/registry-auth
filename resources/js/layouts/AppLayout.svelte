@@ -38,7 +38,6 @@
                         <Link href="/admin/maintenance" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Maintenance</Link>
                         <Link href="/admin/anonymous-access" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Anonymous access</Link>
                         <Link href="/admin/audit" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Security audit</Link>
-                        <Link href="/admin/maintenance" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Maintenance</Link>
                     {/if}
                     <span class="hidden text-slate-600 sm:inline dark:text-slate-300">{page.props.auth.user.name}</span>
                     <button type="button" onclick={toggleTheme} aria-label={dark ? 'Use light theme' : 'Use dark theme'} class="rounded-md border border-slate-300 px-3 py-1.5 hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-800">
