@@ -12,6 +12,7 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/models"
 	"app/policies"
 	"app/registry"
@@ -55,6 +56,10 @@ func DeleteTag(r *web.Request) *web.Response {
 		return web.Invalid("tag", "Enter a valid tag name.")
 	}
 	if err := auth.Authorize(r, policies.DeleteRepositoryContent(form.Repository)); err != nil {
+		user := models.CurrentUser(r)
+		if auditErr := actions.AuditAuthentication(r, user.Email, form.Repository+":"+form.Tag, "repository.tag.deleted", "failure"); auditErr != nil {
+			return web.Fail(errors.Join(err, auditErr))
+		}
 		return web.Fail(err)
 	}
 	user := models.CurrentUser(r)
@@ -82,6 +87,10 @@ func DeleteManifest(r *web.Request) *web.Response {
 		return web.Invalid("digest", "Enter a valid manifest digest.")
 	}
 	if err := auth.Authorize(r, policies.DeleteRepositoryContent(form.Repository)); err != nil {
+		user := models.CurrentUser(r)
+		if auditErr := actions.AuditAuthentication(r, user.Email, form.Repository+"@"+form.Digest, "repository.manifest.deleted", "failure"); auditErr != nil {
+			return web.Fail(errors.Join(err, auditErr))
+		}
 		return web.Fail(err)
 	}
 	user := models.CurrentUser(r)

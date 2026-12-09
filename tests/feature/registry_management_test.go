@@ -13,6 +13,7 @@ import (
 
 	"go.laravel.com/db"
 	"go.laravel.com/model"
+	"go.laravel.com/schema"
 
 	"app/database/factories"
 	"app/models"
@@ -45,6 +46,7 @@ func TestAuthorizedBrowserCanRemoveTagWithoutDeletingStoredManifest(t *testing.T
 
 	assertRegistryManifestStatus(t, app, token, "/v2/public/app/manifests/"+digest, http.StatusOK)
 	assertRegistryManifestStatus(t, app, token, "/v2/public/app/manifests/latest", http.StatusNotFound)
+	assertRegistryBlobStatus(t, app, token, "sha256:9d99a75171aea000c711b34c0e5e3f28d3d537dd99d110eafbfbc2bd8e52c2bf", http.StatusOK)
 	if !eventually(t, 5*time.Second, 20*time.Millisecond, func() bool {
 		tag, err := model.Query[models.RegistryTag]().
 			WhereEq("repository", "public/app").WhereEq("tag", "latest").First(database.Context(t.Context()))
@@ -59,6 +61,11 @@ func TestAuthorizedBrowserCanRemoveTagWithoutDeletingStoredManifest(t *testing.T
 	if strings.Contains(fmt.Sprint(event), "content-secret") {
 		t.Fatal("tag deletion audit leaked a credential")
 	}
+
+	browser.Post("/repository-manifests/delete", url.Values{"repository": {"public/app"}, "digest": {digest}}).
+		AssertRedirect("/repositories/public/app")
+	assertRegistryManifestStatus(t, app, token, "/v2/public/app/manifests/"+digest, http.StatusNotFound)
+	assertRegistryBlobStatus(t, app, token, "sha256:9d99a75171aea000c711b34c0e5e3f28d3d537dd99d110eafbfbc2bd8e52c2bf", http.StatusOK)
 }
 
 func TestBrowserManifestDeletionUsesRegistryServiceAndRemovesItsTag(t *testing.T) {
@@ -108,6 +115,69 @@ func TestBrowserManifestDeletionUsesRegistryServiceAndRemovesItsTag(t *testing.T
 	}
 }
 
+func TestBrowserManifestDeletionRemovesEveryTagForTheDigest(t *testing.T) {
+	app := newHTTPSApplication(t)
+	seedPATFixture(t, app.databasePath, "multi-tag-manager", "multi-tag-secret", "multi-tag@example.test",
+		"repository:public/app:pull,push,delete", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	token := issueManagementBearer(t, app, "multi-tag-manager", "multi-tag-secret")
+	digest := pushOCIManifest(t, app, token)
+
+	get, err := http.NewRequest(http.MethodGet, app.origin+"/v2/public/app/manifests/"+digest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get.Header.Set("Authorization", "Bearer "+token)
+	get.Header.Set("Accept", "application/vnd.oci.image.manifest.v1+json")
+	response, err := app.http.Do(get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK {
+		t.Fatalf("read manifest to assign second tag: status=%d err=%v", response.StatusCode, err)
+	}
+	put, err := http.NewRequest(http.MethodPut, app.origin+"/v2/public/app/manifests/stable", strings.NewReader(string(manifest)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	put.Header.Set("Authorization", "Bearer "+token)
+	put.Header.Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+	response, err = app.http.Do(put)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("assign second tag: status=%d", response.StatusCode)
+	}
+
+	database := openRegistryFixture(t, app.databasePath)
+	user, err := model.Query[models.User]().WhereEq("email", "multi-tag@example.test").First(database.Context(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.clock.ActingAs(&user).Post("/repository-manifests/delete", url.Values{
+		"repository": {"public/app"}, "digest": {digest},
+	}).AssertRedirect("/repositories/public/app")
+
+	for _, reference := range []string{"latest", "stable", digest} {
+		assertRegistryManifestStatus(t, app, token, "/v2/public/app/manifests/"+reference, http.StatusNotFound)
+	}
+	if !eventually(t, 5*time.Second, 20*time.Millisecond, func() bool {
+		for _, tagName := range []string{"latest", "stable"} {
+			tag, err := model.Query[models.RegistryTag]().
+				WhereEq("repository", "public/app").WhereEq("tag", tagName).First(database.Context(t.Context()))
+			if err != nil || tag.DeletedAt == nil {
+				return false
+			}
+		}
+		return true
+	}) {
+		t.Fatal("manifest deletion did not reconcile all tag references")
+	}
+}
+
 func TestAdministratorWithoutDeleteGrantCannotManageRepositoryContent(t *testing.T) {
 	app := newHTTPSApplication(t)
 	seedPATFixture(t, app.databasePath, "browser-admin", "admin-secret", "browser-admin@example.test",
@@ -127,6 +197,7 @@ func TestAdministratorWithoutDeleteGrantCannotManageRepositoryContent(t *testing
 	browser.Get("/repositories/public/app").AssertOK().AssertProp("can.deleteTag", false)
 	browser.Post("/repository-tags/delete", url.Values{"repository": {"public/app"}, "tag": {"latest"}}).
 		AssertNotFound()
+	assertDeletionAuditOutcome(t, openRegistryFixture(t, app.databasePath), "repository.tag.deleted", "public/app:latest", "failure")
 }
 
 func TestBrowserManagementUsesCurrentAuthorityAndMaintenanceAdmission(t *testing.T) {
@@ -158,6 +229,7 @@ func TestBrowserManagementUsesCurrentAuthorityAndMaintenanceAdmission(t *testing
 	browser.Post("/repository-manifests/delete", url.Values{"repository": {"public/app"}, "digest": {digest}}).
 		AssertServiceUnavailable()
 	assertRegistryManifestStatus(t, app, token, "/v2/public/app/manifests/"+digest, http.StatusOK)
+	assertDeletionAuditOutcome(t, database, "repository.manifest.deleted", "public/app@"+digest, "failure")
 }
 
 func TestBrowserManagementFailsClosedWhenMaintenanceStateCannotBeRead(t *testing.T) {
@@ -171,7 +243,7 @@ func TestBrowserManagementFailsClosedWhenMaintenanceStateCannotBeRead(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool().ExecContext(t.Context(), "DROP TABLE registry_maintenance"); err != nil {
+	if err := schema.Drop(db.Outside(database.Context(t.Context())), "registry_maintenance"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -180,6 +252,7 @@ func TestBrowserManagementFailsClosedWhenMaintenanceStateCannotBeRead(t *testing
 		"digest":     {digest},
 	}).AssertServiceUnavailable()
 	assertRegistryManifestStatus(t, app, token, "/v2/public/app/manifests/"+digest, http.StatusOK)
+	assertDeletionAuditOutcome(t, database, "repository.manifest.deleted", "public/app@"+digest, "failure")
 }
 
 func TestBrowserManagementFailsClosedWhenCurrentAuthorityCannotBeRead(t *testing.T) {
@@ -193,7 +266,7 @@ func TestBrowserManagementFailsClosedWhenCurrentAuthorityCannotBeRead(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool().ExecContext(t.Context(), "DROP TABLE user_authorization_rules"); err != nil {
+	if err := schema.Drop(db.Outside(database.Context(t.Context())), "user_authorization_rules"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -205,6 +278,16 @@ func TestBrowserManagementFailsClosedWhenCurrentAuthorityCannotBeRead(t *testing
 		WhereEq("repository", "public/app").WhereEq("tag", "latest").First(database.Context(t.Context()))
 	if err != nil || tag.DeletedAt != nil {
 		t.Fatalf("content changed despite authority database failure: tag=%+v err=%v (digest %s)", tag, err, digest)
+	}
+	assertDeletionAuditOutcome(t, database, "repository.tag.deleted", "public/app:latest", "failure")
+}
+
+func assertDeletionAuditOutcome(t *testing.T, database *db.DB, eventName, target, outcome string) {
+	t.Helper()
+	event, err := model.Query[models.SecurityAuditEvent]().
+		WhereEq("event", eventName).WhereEq("target", target).First(database.Context(t.Context()))
+	if err != nil || event.Outcome != outcome || event.Actor == "" || event.Target != target || event.OccurredAt == 0 {
+		t.Fatalf("deletion audit outcome=%q event=%+v err=%v, want %q", event.Outcome, event, err, outcome)
 	}
 }
 
@@ -298,5 +381,23 @@ func assertRegistryManifestStatus(t *testing.T, app *httpsApplication, token, pa
 	if response.StatusCode != want {
 		body, _ := io.ReadAll(response.Body)
 		t.Fatalf("GET %s: status=%d want=%d body=%q", path, response.StatusCode, want, body)
+	}
+}
+
+func assertRegistryBlobStatus(t *testing.T, app *httpsApplication, token, digest string, want int) {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodGet, app.origin+"/v2/public/app/blobs/"+digest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := app.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != want {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("GET blob %s: status=%d want=%d body=%q", digest, response.StatusCode, want, body)
 	}
 }

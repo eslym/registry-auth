@@ -447,7 +447,17 @@ func (h *Handler) DeleteManifest(ctx context.Context, userID int64, actor, repos
 	return h.deleteRepositoryContent(ctx, userID, actor, repositoryName, "", digestValue, "repository.manifest.deleted")
 }
 
-func (h *Handler) deleteRepositoryContent(ctx context.Context, userID int64, actor, repositoryName, tag, digestValue, auditEvent string) error {
+func (h *Handler) deleteRepositoryContent(ctx context.Context, userID int64, actor, repositoryName, tag, digestValue, auditEvent string) (result error) {
+	auditAttempted := false
+	defer func() {
+		if result == nil || auditAttempted {
+			return
+		}
+		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		result = errors.Join(result, h.auditContentChange(auditCtx, actor, repositoryName, tag, digestValue, auditEvent, "failure"))
+	}()
+
 	h.requests.RLock()
 	defer h.requests.RUnlock()
 	if h.closed {
@@ -531,16 +541,16 @@ func (h *Handler) deleteRepositoryContent(ctx context.Context, userID int64, act
 		if contentChanged {
 			h.status.set("failed")
 		}
-		auditErr := h.auditContentChange(ctx, actor, repositoryName, tag, digestValue, auditEvent, "failure")
 		var unknownTag distribution.ErrTagUnknown
 		var unknownManifest distribution.ErrManifestUnknown
 		var unknownRevision distribution.ErrManifestUnknownRevision
 		if errors.As(operationErr, &unknownTag) || errors.As(operationErr, &unknownManifest) ||
 			errors.As(operationErr, &unknownRevision) {
-			return errors.Join(ErrRegistryContentMissing, auditErr)
+			return ErrRegistryContentMissing
 		}
-		return errors.Join(operationErr, auditErr)
+		return operationErr
 	}
+	auditAttempted = true
 	if err := h.auditContentChange(ctx, actor, repositoryName, tag, digestValue, auditEvent, "success"); err != nil {
 		return fmt.Errorf("record content deletion audit event: %w", err)
 	}
