@@ -390,11 +390,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	mutating := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
 	if mutating {
 		state, err := model.Find[models.RegistryMaintenance](h.tokenDB.Context(r.Context()), 1)
-		h.admissionMu.Lock()
-		if err != nil || state.Blocked || !state.Ready {
-			h.writesBlocked = true
+		if err != nil {
+			http.Error(w, "registry is in maintenance", http.StatusServiceUnavailable)
+			return
 		}
-		if h.writesBlocked {
+		h.admissionMu.Lock()
+		// A persisted blocked read is a snapshot; only SetMaintenance may change the local gate.
+		if h.writesBlocked || state.Blocked || !state.Ready {
 			h.admissionMu.Unlock()
 			http.Error(w, "registry is in maintenance", http.StatusServiceUnavailable)
 			return
@@ -455,16 +457,22 @@ func (h *Handler) SetMaintenance(ctx context.Context, blocked bool, actor string
 		}
 		return model.Create(tx, &event)
 	}
-	persistState := func(blocked, ready bool, stateOutcome string) error {
-		return db.Transaction(h.tokenDB.Context(ctx), func(tx context.Context) error {
+	persistState := func(persistCtx context.Context, blocked, ready bool, stateOutcome string) error {
+		return db.Transaction(h.tokenDB.Context(persistCtx), func(tx context.Context) error {
 			return update(tx, blocked, ready, stateOutcome)
 		})
 	}
 	persistFailure := func(cause error) error {
-		if err := persistState(true, false, "failed"); err != nil {
+		stateCtx, cancelState := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err := persistState(stateCtx, true, false, "failed")
+		cancelState()
+		if err != nil {
 			return errors.Join(cause, fmt.Errorf("persist fail-closed maintenance state: %w", err))
 		}
-		err := db.Transaction(h.tokenDB.Context(ctx), func(tx context.Context) error {
+
+		auditCtx, cancelAudit := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelAudit()
+		err = db.Transaction(h.tokenDB.Context(auditCtx), func(tx context.Context) error {
 			event := models.SecurityAuditEvent{
 				Actor: actor, Target: "registry", Event: "maintenance.failed",
 				Outcome: "failure", OccurredAt: updatedAt,
@@ -477,7 +485,7 @@ func (h *Handler) SetMaintenance(ctx context.Context, blocked bool, actor string
 		return cause
 	}
 	if blocked {
-		if err := persistState(true, false, "draining"); err != nil {
+		if err := persistState(ctx, true, false, "draining"); err != nil {
 			return persistFailure(err)
 		}
 	}

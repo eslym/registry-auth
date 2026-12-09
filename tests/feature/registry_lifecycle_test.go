@@ -1,6 +1,8 @@
 package feature_test
 
 import (
+	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -8,11 +10,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"app/tests"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 )
 
@@ -112,7 +117,9 @@ func TestRegistryTokenLifetimeIsConfigurable(t *testing.T) {
 
 func TestRegistryProcessReloadAndShutdown(t *testing.T) {
 	process := newRegistryProcess(t)
-	seedPATFixture(t, filepath.Join(process.root, "app.sqlite"), "process-pat", "never-log-this-pat", "subject", "repository:fixture:pull", time.Now().Add(time.Hour))
+	clock := tests.New(t)
+	seedPATFixture(t, filepath.Join(process.root, "app.sqlite"), "process-pat", "never-log-this-pat", "subject",
+		"repository:fixture:pull", date.Now(clock.Context()).Add(time.Hour))
 	process.start()
 	process.waitHealthy()
 	for range 3 {
@@ -173,8 +180,9 @@ func TestDurableMaintenanceBarrierSurvivesCaddyReloadOverlap(t *testing.T) {
 
 func TestResumableUploadCanContinueAfterProcessInterruption(t *testing.T) {
 	process := newRegistryProcess(t)
+	clock := tests.New(t)
 	seedPATFixture(t, filepath.Join(process.root, "app.sqlite"), "resume-pat", "resume-secret", "resume-user",
-		"repository:resume-fixture:pull,push", time.Now().Add(time.Hour))
+		"repository:resume-fixture:pull,push", date.Now(clock.Context()).Add(time.Hour))
 	process.start()
 	process.waitHealthy()
 
@@ -265,6 +273,86 @@ func TestResumableUploadCanContinueAfterProcessInterruption(t *testing.T) {
 	completed.Body.Close()
 	if completed.StatusCode != http.StatusCreated {
 		t.Fatalf("resumed upload completion returned %d", completed.StatusCode)
+	}
+	process.stop()
+}
+
+func TestPublicMaintenanceBlockSurvivesProcessRestartUntilPublicRecovery(t *testing.T) {
+	process := newRegistryProcess(t)
+	bootstrap := exec.CommandContext(t.Context(), process.binary, "laravel", "admin:bootstrap", "--email=admin@example.test")
+	bootstrap.Env = process.env
+	invitation, err := bootstrap.Output()
+	if err != nil {
+		t.Fatalf("bootstrap administrator: %v", err)
+	}
+
+	process.start()
+	process.waitHealthy()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	browser := exec.CommandContext(ctx, "bun", "tests/browser/maintenance-restart.ts")
+	browser.Dir = "../.."
+	browser.Env = append(os.Environ(), "TEST_ORIGIN="+process.origin, "TEST_INVITATION="+strings.TrimSpace(string(invitation)))
+	stdin, err := browser.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := browser.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	browser.Stderr = &stderr
+	if err := browser.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	scanner := bufio.NewScanner(stdout)
+	var output strings.Builder
+	marker := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		output.WriteString(line)
+		output.WriteByte('\n')
+		if line == "MAINTENANCE_BLOCKED" {
+			marker = true
+			break
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("read browser output: %v\n%s%s", err, output.String(), stderr.String())
+	}
+	if !marker {
+		t.Fatalf("browser did not block maintenance: %s%s", output.String(), stderr.String())
+	}
+
+	process.stop()
+	process.start()
+	process.waitHealthy()
+	assertProcessStatus(t, process, http.MethodPost, "/v2/process-restart/blobs/uploads/", http.StatusServiceUnavailable)
+	if _, err := fmt.Fprintln(stdin, "continue"); err != nil {
+		t.Fatal(err)
+	}
+	_ = stdin.Close()
+
+	recovered := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		output.WriteString(line)
+		output.WriteByte('\n')
+		if line == "MAINTENANCE_RECOVERED" {
+			recovered = true
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("read browser output: %v\n%s%s", err, output.String(), stderr.String())
+	}
+	if err := browser.Wait(); err != nil {
+		t.Fatalf("public maintenance recovery: %v\n%s%s", err, output.String(), stderr.String())
+	}
+	if !recovered {
+		t.Fatalf("browser did not recover maintenance: %s%s", output.String(), stderr.String())
 	}
 	process.stop()
 }

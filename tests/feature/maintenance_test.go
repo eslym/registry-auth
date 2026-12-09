@@ -2,16 +2,19 @@ package feature_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"sync"
 	"testing"
 	"time"
 
 	"app/database/factories"
 	"app/models"
+	"app/services"
 	"app/tests"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -193,6 +196,25 @@ func TestFailedMaintenanceTransitionPersistsFailClosedState(t *testing.T) {
 	writeRegistryRequest(t, app, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusServiceUnavailable)
 }
 
+func TestCanceledMaintenanceContextStillPersistsFailClosedState(t *testing.T) {
+	app := newHTTPSApplication(t)
+	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	ctx, cancel := context.WithCancel(app.clock.Context())
+	cancel()
+
+	err := services.From(app.clock.Context()).Registry.SetMaintenance(ctx, true, admin.Email)
+	if err == nil {
+		t.Fatal("maintenance unexpectedly succeeded with a canceled request context")
+	}
+	app.clock.ActingAs(&admin).Get("/admin/maintenance/status").AssertOK().
+		AssertJSON(map[string]any{"blocked": true, "ready": false, "outcome": "failed"})
+	app.clock.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor": admin.Email, "event": "maintenance.failed", "outcome": "failure",
+	})
+	app.restartRegistry(t)
+	writeRegistryRequest(t, app, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusServiceUnavailable)
+}
+
 func TestConcurrentMaintenanceControlsLeaveOneConsistentDurableState(t *testing.T) {
 	app := newHTTPSApplication(t)
 	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
@@ -223,6 +245,54 @@ func TestConcurrentMaintenanceControlsLeaveOneConsistentDurableState(t *testing.
 		t.Fatalf("concurrent controls left inconsistent state: %+v", state)
 	}
 	app.clock.AssertDatabaseCount("security_audit_events", 2)
+}
+
+func TestRegistryAdmissionsResumeAfterConcurrentMaintenanceRecovery(t *testing.T) {
+	app := newHTTPSApplication(t)
+	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "block"}).
+		AssertOK().AssertProp("blocked", true)
+
+	const attempts = 64
+	start := make(chan struct{})
+	results := make(chan int, attempts)
+	var pending sync.WaitGroup
+	for range attempts {
+		pending.Add(1)
+		go func() {
+			defer pending.Done()
+			<-start
+			request, err := http.NewRequest(http.MethodPost, app.origin+"/v2/team/app/blobs/uploads/", nil)
+			if err != nil {
+				results <- 0
+				return
+			}
+			response, err := app.http.Do(request)
+			if err != nil {
+				results <- 0
+				return
+			}
+			response.Body.Close()
+			results <- response.StatusCode
+		}()
+	}
+
+	close(start)
+	recoveryDone := make(chan struct{})
+	go func() {
+		app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "recover"}).
+			AssertOK().AssertProp("blocked", false)
+		close(recoveryDone)
+	}()
+	pending.Wait()
+	for range attempts {
+		if status := <-results; status != http.StatusServiceUnavailable && status != http.StatusUnauthorized {
+			t.Errorf("mutation during recovery returned %d", status)
+		}
+	}
+	<-recoveryDone
+
+	writeRegistryRequest(t, app, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusUnauthorized)
 }
 
 func writeRegistryRequest(t *testing.T, app *httpsApplication, method, path string, want int) {
