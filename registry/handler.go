@@ -25,6 +25,9 @@ import (
 	"github.com/distribution/distribution/v3/registry/storage/driver/factory"
 	_ "github.com/distribution/distribution/v3/registry/storage/driver/filesystem"
 	_ "github.com/distribution/distribution/v3/registry/storage/driver/s3-aws"
+	"github.com/distribution/reference"
+	godigest "github.com/opencontainers/go-digest"
+	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
@@ -137,6 +140,13 @@ type Handler struct {
 	reconcileDone  chan struct{}
 	maintenanceMu  sync.Mutex
 }
+
+var (
+	ErrManagementDenied       = errors.New("repository content deletion is not authorized")
+	ErrMaintenanceUnavailable = errors.New("registry maintenance state is unavailable")
+	ErrMaintenanceBlocked     = errors.New("registry mutations are blocked")
+	ErrRegistryContentMissing = errors.New("registry content was not found")
+)
 
 type projectionStatus struct {
 	mu     sync.RWMutex
@@ -284,6 +294,7 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 	config.Version = "0.1"
 	config.Storage = configuration.Storage{}
 	config.Storage["maintenance"] = configuration.Parameters{"uploadpurging": map[any]any{"enabled": false}}
+	config.Storage["delete"] = configuration.Parameters{"enabled": true}
 	if c.Storage == "filesystem" {
 		config.Storage["filesystem"] = configuration.Parameters{"rootdirectory": c.StoragePath}
 	} else {
@@ -325,7 +336,7 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("initialize registry reconciliation storage: %w", err)
 	}
-	namespace, err := diststorage.NewRegistry(appCtx, storageDriver)
+	namespace, err := diststorage.NewRegistry(appCtx, storageDriver, diststorage.EnableDelete)
 	if err != nil {
 		if closer, ok := storageDriver.(io.Closer); ok {
 			_ = closer.Close()
@@ -389,21 +400,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer h.requests.RUnlock()
 	mutating := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
 	if mutating {
-		state, err := model.Find[models.RegistryMaintenance](h.tokenDB.Context(r.Context()), 1)
+		release, err := h.admitMutation(r.Context())
 		if err != nil {
 			http.Error(w, "registry is in maintenance", http.StatusServiceUnavailable)
 			return
 		}
-		h.admissionMu.Lock()
-		// A persisted blocked read is a snapshot; only SetMaintenance may change the local gate.
-		if h.writesBlocked || state.Blocked || !state.Ready {
-			h.admissionMu.Unlock()
-			http.Error(w, "registry is in maintenance", http.StatusServiceUnavailable)
-			return
-		}
-		h.activeWriters++
-		h.admissionMu.Unlock()
-		defer h.releaseWriter()
+		defer release()
 	}
 	if h.closed {
 		http.Error(w, "registry shutting down", http.StatusServiceUnavailable)
@@ -421,6 +423,149 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.app.ServeHTTP(w, r)
+}
+
+func (h *Handler) admitMutation(ctx context.Context) (func(), error) {
+	state, err := model.Find[models.RegistryMaintenance](h.tokenDB.Context(ctx), 1)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrMaintenanceUnavailable, err)
+	}
+	h.admissionMu.Lock()
+	defer h.admissionMu.Unlock()
+	if h.writesBlocked || state.Blocked || !state.Ready {
+		return nil, ErrMaintenanceBlocked
+	}
+	h.activeWriters++
+	return h.releaseWriter, nil
+}
+
+func (h *Handler) DeleteTag(ctx context.Context, userID int64, actor, repositoryName, tag string) error {
+	return h.manageContent(ctx, userID, actor, repositoryName, tag, "", "repository.tag.deleted")
+}
+
+func (h *Handler) DeleteManifest(ctx context.Context, userID int64, actor, repositoryName, digestValue string) error {
+	return h.manageContent(ctx, userID, actor, repositoryName, "", digestValue, "repository.manifest.deleted")
+}
+
+func (h *Handler) manageContent(ctx context.Context, userID int64, actor, repositoryName, tag, digestValue, auditEvent string) error {
+	h.requests.RLock()
+	defer h.requests.RUnlock()
+	if h.closed {
+		return ErrMaintenanceUnavailable
+	}
+	release, err := h.admitMutation(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	databaseContext := h.tokenDB.Context(ctx)
+	user, err := model.Query[models.User]().WhereEq("id", userID).WhereEq("disabled", false).First(databaseContext)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return ErrManagementDenied
+		}
+		return fmt.Errorf("load current content manager: %w", err)
+	}
+	allowed, err := AccountAllows(databaseContext, &user, Resource{Type: "repository", Name: repositoryName}, "delete")
+	if err != nil {
+		return fmt.Errorf("check current content authority: %w", err)
+	}
+	if !allowed {
+		return ErrManagementDenied
+	}
+	name, err := reference.WithName(repositoryName)
+	if err != nil {
+		return fmt.Errorf("invalid registry repository name: %w", err)
+	}
+	if tag != "" {
+		if _, err := reference.WithTag(name, tag); err != nil {
+			return fmt.Errorf("invalid registry tag: %w", err)
+		}
+	} else if _, err := godigest.Parse(digestValue); err != nil {
+		return fmt.Errorf("invalid registry manifest digest: %w", err)
+	}
+	repository, err := h.namespace.Repository(ctx, name)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrRegistryContentMissing, err)
+	}
+
+	var operationErr error
+	if tag != "" {
+		operationErr = repository.Tags(ctx).Untag(ctx, tag)
+		if operationErr == nil {
+			operationErr = h.projectManagedTagDeletion(ctx, repositoryName, tag)
+		}
+	} else {
+		digest, _ := godigest.Parse(digestValue)
+		manifests, serviceErr := repository.Manifests(ctx)
+		if serviceErr != nil {
+			operationErr = serviceErr
+		} else {
+			manifest, getErr := manifests.Get(ctx, digest)
+			if getErr != nil {
+				operationErr = getErr
+			} else {
+				descriptor := v1.Descriptor{Digest: digest}
+				if describable, ok := manifest.(distribution.Describable); ok {
+					descriptor = describable.Descriptor()
+				}
+				tags, lookupErr := repository.Tags(ctx).Lookup(ctx, descriptor)
+				if lookupErr != nil {
+					operationErr = lookupErr
+				} else {
+					for _, tag := range tags {
+						if operationErr = repository.Tags(ctx).Untag(ctx, tag); operationErr != nil {
+							break
+						}
+						if operationErr = h.projectManagedTagDeletion(ctx, repositoryName, tag); operationErr != nil {
+							break
+						}
+					}
+					if operationErr == nil {
+						operationErr = manifests.Delete(ctx, digest)
+						if operationErr == nil {
+							operationErr = markManifestDeleted(h.tokenDB.Context(ctx), repositoryName, digestValue, date.Now(ctx))
+						}
+					}
+				}
+			}
+		}
+	}
+	if operationErr != nil {
+		auditErr := h.auditContentChange(ctx, actor, repositoryName, tag, digestValue, auditEvent, "failure")
+		var unknownTag distribution.ErrTagUnknown
+		var unknownManifest distribution.ErrManifestUnknown
+		var unknownRevision distribution.ErrManifestUnknownRevision
+		if errors.As(operationErr, &unknownTag) || errors.As(operationErr, &unknownManifest) ||
+			errors.As(operationErr, &unknownRevision) {
+			return errors.Join(ErrRegistryContentMissing, auditErr)
+		}
+		return errors.Join(operationErr, auditErr)
+	}
+	if err := h.auditContentChange(ctx, actor, repositoryName, tag, digestValue, auditEvent, "success"); err != nil {
+		return fmt.Errorf("record content deletion audit event: %w", err)
+	}
+	return nil
+}
+
+func (h *Handler) projectManagedTagDeletion(ctx context.Context, repository, tag string) error {
+	if err := projectTagDeletion(h.tokenDB.Context(ctx), repository, tag); err != nil {
+		h.status.set("failed")
+		return fmt.Errorf("update browsing projection after tag deletion: %w", err)
+	}
+	return nil
+}
+
+func (h *Handler) auditContentChange(ctx context.Context, actor, repositoryName, tag, digest, event, outcome string) error {
+	target := repositoryName + "@" + digest
+	if tag != "" {
+		target = repositoryName + ":" + tag
+	}
+	record := models.SecurityAuditEvent{
+		Actor: actor, Target: target, Event: event, Outcome: outcome, OccurredAt: date.Now(ctx).Unix(),
+	}
+	return model.Create(h.tokenDB.Context(ctx), &record)
 }
 
 // SetMaintenance persists the barrier before waiting for admitted mutations.

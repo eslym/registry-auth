@@ -17,6 +17,10 @@ func ViewRepository(name string) auth.Ability[models.User] {
 	return accountAllows(registry.Resource{Type: "repository", Name: name}, "pull", true)
 }
 
+func DeleteRepositoryContent(name string) auth.Ability[models.User] {
+	return accountAllows(registry.Resource{Type: "repository", Name: name}, "delete", true)
+}
+
 func accountAllows(resource registry.Resource, action string, hideDenial bool) auth.Ability[models.User] {
 	return func(ctx context.Context, user *models.User) error {
 		allowed, err := registry.AccountAllows(ctx, user, resource, action)

@@ -70,6 +70,10 @@ func Show(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	canDelete, err := auth.Can(r, policies.DeleteRepositoryContent(name))
+	if err != nil {
+		return web.Fail(err)
+	}
 	relationships, err := model.Query[models.RegistryManifestReference]().WhereEq("repository", name).OrderBy("manifest_digest").OrderBy("child_digest").Get(r)
 	if err != nil {
 		return web.Fail(err)
@@ -110,6 +114,7 @@ func Show(r *web.Request) *web.Response {
 		"repository": RepositorySummary{Name: repository.Name, ObservedAt: repository.ObservedAt.Format("2006-01-02T15:04:05Z07:00")},
 		"tags":       tagViews,
 		"manifests":  manifestViews,
+		"can":        map[string]bool{"deleteTag": canDelete, "deleteManifest": canDelete},
 	})
 }
 

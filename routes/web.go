@@ -35,6 +35,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 	route.Middleware(appmiddleware.BrowserAuthHeaders{}, auth.Authenticate{}).Group(func(route *routing.Router) {
 		route.Get("/dashboard", dashboard.Show).Name("dashboard")
 		route.Get("/repositories", repositories.Index)
+		route.Post("/repository-tags/delete", repositories.DeleteTag)
+		route.Post("/repository-manifests/delete", repositories.DeleteManifest)
 		route.Get("/repositories/{repository...}", repositories.Show)
 		route.Post("/logout", authhandlers.Logout)
 		profile := route.Prefix("/profile")
