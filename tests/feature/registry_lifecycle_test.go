@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"os/exec"
@@ -361,6 +363,186 @@ func TestPublicFailedMaintenanceRecoverySurvivesProcessRestart(t *testing.T) {
 	}
 	if !recovered {
 		t.Fatalf("browser did not recover maintenance: %s%s", output.String(), stderr.String())
+	}
+	process.stop()
+}
+
+func TestCaddyReloadOverlapsGarbageCollectionDrainingAnAdmittedUpload(t *testing.T) {
+	process := newRegistryProcess(t)
+	bootstrap := exec.CommandContext(t.Context(), process.binary, "laravel", "admin:bootstrap", "--email=admin@example.test")
+	bootstrap.Env = process.env
+	invitation, err := bootstrap.Output()
+	if err != nil {
+		t.Fatalf("bootstrap administrator: %v", err)
+	}
+	seedPATFixture(t, filepath.Join(process.root, "app.sqlite"), "reload-gc-pat", "reload-gc-secret",
+		"reload-gc-user", "repository:reload-gc-fixture:pull,push", time.Now().Add(time.Hour))
+	process.start()
+	process.waitHealthy()
+
+	tokenRequest, err := http.NewRequest(http.MethodGet,
+		process.origin+"/api/token?service=registry&scope=repository:reload-gc-fixture:pull,push", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenRequest.SetBasicAuth("reload-gc-pat", "reload-gc-secret")
+	tokenResponse, err := process.client.Do(tokenRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issued struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(tokenResponse.Body).Decode(&issued); err != nil {
+		t.Fatal(err)
+	}
+	tokenResponse.Body.Close()
+	if tokenResponse.StatusCode != http.StatusOK || issued.Token == "" {
+		t.Fatalf("issue registry token: status=%d", tokenResponse.StatusCode)
+	}
+
+	start, err := http.NewRequest(http.MethodPost, process.origin+"/v2/reload-gc-fixture/blobs/uploads/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start.Header.Set("Authorization", "Bearer "+issued.Token)
+	startResponse, err := process.client.Do(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploadURL := startResponse.Header.Get("Location")
+	startResponse.Body.Close()
+	if strings.HasPrefix(uploadURL, "/") {
+		uploadURL = process.origin + uploadURL
+	}
+	if uploadURL == "" {
+		t.Fatal("upload initiation did not return a resumable location")
+	}
+
+	reader, writer := io.Pipe()
+	t.Cleanup(func() { _ = writer.Close() })
+	chunk, err := http.NewRequest(http.MethodPatch, uploadURL, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk.Header.Set("Authorization", "Bearer "+issued.Token)
+	chunk.Header.Set("Content-Type", "application/octet-stream")
+	chunk.Header.Set("Expect", "100-continue")
+	continueSent := make(chan struct{})
+	chunk = chunk.WithContext(httptrace.WithClientTrace(chunk.Context(), &httptrace.ClientTrace{
+		Got100Continue: func() { close(continueSent) },
+	}))
+	uploadDone := make(chan error, 1)
+	go func() {
+		response, err := process.client.Do(chunk)
+		if err == nil {
+			response.Body.Close()
+			if response.StatusCode != http.StatusAccepted {
+				err = fmt.Errorf("streaming upload returned %d", response.StatusCode)
+			}
+		}
+		uploadDone <- err
+	}()
+	select {
+	case <-continueSent:
+	case err := <-uploadDone:
+		t.Fatalf("upload was not admitted before GC: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not admit streaming upload")
+	}
+	if _, err := writer.Write([]byte("held upload chunk")); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	browser := exec.CommandContext(ctx, "bun", "tests/browser/maintenance-reload-gc.ts")
+	browser.Dir = "../.."
+	browser.Env = append(os.Environ(),
+		"TEST_ORIGIN="+process.origin,
+		"TEST_INVITATION="+strings.TrimSpace(string(invitation)),
+		"PLAYWRIGHT_EXECUTABLE_PATH=/opt/chromium/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell")
+	stdin, err := browser.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := browser.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr strings.Builder
+	browser.Stderr = &stderr
+	if err := browser.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	scanner := bufio.NewScanner(stdout)
+	var output strings.Builder
+	draining := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		output.WriteString(line + "\n")
+		if line == "GC_DRAINING" {
+			draining = true
+			break
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("read browser output: %v\n%s%s", err, output.String(), stderr.String())
+	}
+	if !draining {
+		t.Fatalf("browser did not observe durable GC draining state: %s%s", output.String(), stderr.String())
+	}
+	assertProcessStatus(t, process, http.MethodPost, "/v2/reload-gc-fixture/blobs/uploads/", http.StatusServiceUnavailable)
+	process.reload()
+	process.waitHealthy()
+	assertProcessStatus(t, process, http.MethodPost, "/v2/reload-gc-fixture/blobs/uploads/", http.StatusServiceUnavailable)
+
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-uploadDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("admitted upload did not drain after Caddy reload")
+	}
+	if _, err := fmt.Fprintln(stdin, "continue"); err != nil {
+		t.Fatal(err)
+	}
+	_ = stdin.Close()
+
+	recovered := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		output.WriteString(line + "\n")
+		if line == "GC_RELOAD_RECOVERED" {
+			recovered = true
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("read browser output: %v\n%s%s", err, output.String(), stderr.String())
+	}
+	if err := browser.Wait(); err != nil {
+		t.Fatalf("GC across Caddy reload: %v\n%s%s\n%s", err, output.String(), stderr.String(), process.logs())
+	}
+	if !recovered {
+		t.Fatalf("browser did not complete GC and explicit recovery: %s%s", output.String(), stderr.String())
+	}
+	reopened, err := http.NewRequest(http.MethodPost, process.origin+"/v2/reload-gc-fixture/blobs/uploads/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened.Header.Set("Authorization", "Bearer "+issued.Token)
+	reopenedResponse, err := process.client.Do(reopened)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopenedResponse.Body.Close()
+	if reopenedResponse.StatusCode != http.StatusAccepted {
+		t.Fatalf("authorized write after recovery returned %d", reopenedResponse.StatusCode)
 	}
 	process.stop()
 }

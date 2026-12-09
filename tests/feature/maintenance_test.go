@@ -11,6 +11,7 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -89,6 +90,41 @@ func TestGarbageCollectionStorageFailureIsNotTreatedAsEmptyStore(t *testing.T) {
 	t.Cleanup(func() {
 		if err := os.Rename(movedPath, storagePath); err != nil {
 			t.Errorf("restore registry storage fixture: %v", err)
+		}
+	})
+
+	app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "gc"}).
+		AssertStatus(http.StatusInternalServerError)
+	app.clock.ActingAs(&admin).Get("/admin/maintenance/status").AssertOK().
+		AssertJSON(map[string]any{"blocked": true, "ready": false, "outcome": "failed"})
+}
+
+func TestGarbageCollectionFailsClosedWhenNestedManifestLosesBlobRoot(t *testing.T) {
+	storagePath := filepath.Join(t.TempDir(), "registry-content")
+	app := newHTTPSApplicationWithEnv(t, map[string]string{"REGISTRY_STORAGE_PATH": storagePath})
+	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	seedPATFixture(t, app.databasePath, "nested-gc-pat", "nested-gc-secret", "nested-gc-user",
+		"repository:team/app:pull,push", time.Now().Add(time.Hour))
+	bearer := registryBearer(t, app, "nested-gc-pat", "nested-gc-secret", "repository:team/app:pull,push")
+	configDigest := putRegistryBlob(t, app, bearer, "team/app", nil)
+	manifest, err := json.Marshal(map[string]any{
+		"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+		"config": map[string]any{"mediaType": "application/vnd.oci.empty.v1+json", "digest": configDigest, "size": 0},
+		"layers": []any{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushRegistryManifest(t, app, bearer, "team/app", manifest, "latest")
+
+	blobRoot := filepath.Join(storagePath, "docker", "registry", "v2", "blobs")
+	missingBlobRoot := blobRoot + "-unavailable"
+	if err := os.Rename(blobRoot, missingBlobRoot); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Rename(missingBlobRoot, blobRoot); err != nil {
+			t.Errorf("restore nested repository blob fixture: %v", err)
 		}
 	})
 

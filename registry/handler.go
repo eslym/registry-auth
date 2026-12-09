@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -719,7 +718,7 @@ func (h *Handler) collectGarbage(ctx context.Context) error {
 	if _, err := h.storageDriver.List(ctx, "/"); err != nil {
 		return fmt.Errorf("inspect registry storage before garbage collection: %w", err)
 	}
-	repositories, err := h.storageDriver.List(ctx, "/docker/registry/v2/repositories")
+	_, err := h.storageDriver.List(ctx, "/docker/registry/v2/repositories")
 	repositoriesMissing := errors.As(err, new(driver.PathNotFoundError))
 	if err != nil {
 		if !repositoriesMissing {
@@ -735,14 +734,13 @@ func (h *Handler) collectGarbage(ctx context.Context) error {
 		return nil
 	}
 	if blobsMissing {
-		for _, repository := range repositories {
-			_, manifestErr := h.storageDriver.List(ctx, path.Join("/docker/registry/v2/repositories", repository, "_manifests"))
-			if manifestErr == nil {
-				return fmt.Errorf("registry manifests exist but the blob store is missing")
-			}
-			if !errors.As(manifestErr, new(driver.PathNotFoundError)) {
-				return fmt.Errorf("inspect registry manifests before garbage collection: %w", manifestErr)
-			}
+		repositories := make([]string, 1)
+		count, err := h.namespace.Repositories(ctx, repositories, "")
+		if count > 0 {
+			return fmt.Errorf("registry manifests exist but the blob store is missing")
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return fmt.Errorf("inspect registry manifests before garbage collection: %w", err)
 		}
 		return nil
 	}
