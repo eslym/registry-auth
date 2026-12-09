@@ -440,14 +440,14 @@ func (h *Handler) admitMutation(ctx context.Context) (func(), error) {
 }
 
 func (h *Handler) DeleteTag(ctx context.Context, userID int64, actor, repositoryName, tag string) error {
-	return h.manageContent(ctx, userID, actor, repositoryName, tag, "", "repository.tag.deleted")
+	return h.deleteRepositoryContent(ctx, userID, actor, repositoryName, tag, "", "repository.tag.deleted")
 }
 
 func (h *Handler) DeleteManifest(ctx context.Context, userID int64, actor, repositoryName, digestValue string) error {
-	return h.manageContent(ctx, userID, actor, repositoryName, "", digestValue, "repository.manifest.deleted")
+	return h.deleteRepositoryContent(ctx, userID, actor, repositoryName, "", digestValue, "repository.manifest.deleted")
 }
 
-func (h *Handler) manageContent(ctx context.Context, userID int64, actor, repositoryName, tag, digestValue, auditEvent string) error {
+func (h *Handler) deleteRepositoryContent(ctx context.Context, userID int64, actor, repositoryName, tag, digestValue, auditEvent string) error {
 	h.requests.RLock()
 	defer h.requests.RUnlock()
 	if h.closed {
@@ -491,11 +491,10 @@ func (h *Handler) manageContent(ctx context.Context, userID int64, actor, reposi
 	}
 
 	var operationErr error
+	contentChanged := false
 	if tag != "" {
-		operationErr = repository.Tags(ctx).Untag(ctx, tag)
-		if operationErr == nil {
-			operationErr = h.projectManagedTagDeletion(ctx, repositoryName, tag)
-		}
+		operationErr = h.untagManagedContent(ctx, repository, repositoryName, tag)
+		contentChanged = operationErr == nil
 	} else {
 		digest, _ := godigest.Parse(digestValue)
 		manifests, serviceErr := repository.Manifests(ctx)
@@ -513,26 +512,25 @@ func (h *Handler) manageContent(ctx context.Context, userID int64, actor, reposi
 				tags, lookupErr := repository.Tags(ctx).Lookup(ctx, descriptor)
 				if lookupErr != nil {
 					operationErr = lookupErr
-				} else {
+				} else if operationErr = manifests.Delete(ctx, digest); operationErr == nil {
+					contentChanged = true
 					for _, tag := range tags {
-						if operationErr = repository.Tags(ctx).Untag(ctx, tag); operationErr != nil {
+						if operationErr = h.untagManagedContent(ctx, repository, repositoryName, tag); operationErr != nil {
 							break
 						}
-						if operationErr = h.projectManagedTagDeletion(ctx, repositoryName, tag); operationErr != nil {
-							break
-						}
+						contentChanged = true
 					}
 					if operationErr == nil {
-						operationErr = manifests.Delete(ctx, digest)
-						if operationErr == nil {
-							operationErr = markManifestDeleted(h.tokenDB.Context(ctx), repositoryName, digestValue, date.Now(ctx))
-						}
+						operationErr = markManifestDeleted(h.tokenDB.Context(ctx), repositoryName, digestValue, date.Now(ctx))
 					}
 				}
 			}
 		}
 	}
 	if operationErr != nil {
+		if contentChanged {
+			h.status.set("failed")
+		}
 		auditErr := h.auditContentChange(ctx, actor, repositoryName, tag, digestValue, auditEvent, "failure")
 		var unknownTag distribution.ErrTagUnknown
 		var unknownManifest distribution.ErrManifestUnknown
@@ -549,8 +547,11 @@ func (h *Handler) manageContent(ctx context.Context, userID int64, actor, reposi
 	return nil
 }
 
-func (h *Handler) projectManagedTagDeletion(ctx context.Context, repository, tag string) error {
-	if err := projectTagDeletion(h.tokenDB.Context(ctx), repository, tag); err != nil {
+func (h *Handler) untagManagedContent(ctx context.Context, repository distribution.Repository, repositoryName, tag string) error {
+	if err := repository.Tags(ctx).Untag(ctx, tag); err != nil {
+		return err
+	}
+	if err := projectTagDeletion(h.tokenDB.Context(ctx), repositoryName, tag); err != nil {
 		h.status.set("failed")
 		return fmt.Errorf("update browsing projection after tag deletion: %w", err)
 	}

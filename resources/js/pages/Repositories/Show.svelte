@@ -21,7 +21,8 @@
         if (!confirm(`Delete tag “${tag}” from ${repository.name}?`)) return;
         deletionError = '';
         deletionForm.transform(() => ({ repository: repository.name, tag })).post('/repository-tags/delete', {
-            onError: () => { deletionError = 'The tag could not be deleted. Review the repository and try again.'; }
+            onError: () => { deletionError = 'The tag could not be deleted. Review the repository and try again.'; },
+            onHttpException: () => { deletionError = 'The tag could not be deleted. Review the repository and try again.'; }
         });
     }
 
@@ -29,7 +30,8 @@
         if (!confirm(`Delete manifest ${digest} from ${repository.name}? This also removes content associated with this digest.`)) return;
         deletionError = '';
         deletionForm.transform(() => ({ repository: repository.name, digest })).post('/repository-manifests/delete', {
-            onError: () => { deletionError = 'The manifest could not be deleted. Review the repository and try again.'; }
+            onError: () => { deletionError = 'The manifest could not be deleted. Review the repository and try again.'; },
+            onHttpException: () => { deletionError = 'The manifest could not be deleted. Review the repository and try again.'; }
         });
     }
 </script>

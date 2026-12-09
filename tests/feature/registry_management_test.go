@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 
+	"app/database/factories"
 	"app/models"
 	"app/services"
 )
@@ -31,6 +33,10 @@ func TestAuthorizedBrowserCanRemoveTagWithoutDeletingStoredManifest(t *testing.T
 	browser := app.clock.ActingAs(&user)
 	page := browser.Get("/repositories/public/app")
 	page.AssertOK().AssertInertia("Repositories/Show").AssertProp("can.deleteTag", true)
+	browser.Post("/repository-tags/delete", url.Values{"repository": {"public/app"}, "tag": {"invalid/tag"}}).
+		AssertInvalid("tag")
+	browser.Post("/repository-manifests/delete", url.Values{"repository": {"public/app"}, "digest": {"not-a-digest"}}).
+		AssertInvalid("digest")
 
 	browser.Post("/repository-tags/delete", url.Values{
 		"repository": {"public/app"},
@@ -91,6 +97,14 @@ func TestBrowserManifestDeletionUsesRegistryServiceAndRemovesItsTag(t *testing.T
 		return err == nil && tag.DeletedAt != nil
 	}) {
 		t.Fatal("manifest deletion left its tag in the browsing projection")
+	}
+	event, err := model.Query[models.SecurityAuditEvent]().
+		WhereEq("event", "repository.manifest.deleted").First(database.Context(t.Context()))
+	if err != nil || event.Outcome != "success" || event.Actor != user.Email || event.Target != "public/app@"+digest {
+		t.Fatalf("manifest deletion audit was not recorded without credentials: event=%+v err=%v", event, err)
+	}
+	if strings.Contains(fmt.Sprint(event), "manifest-secret") {
+		t.Fatal("manifest deletion audit leaked a credential")
 	}
 }
 
@@ -166,6 +180,80 @@ func TestBrowserManagementFailsClosedWhenMaintenanceStateCannotBeRead(t *testing
 		"digest":     {digest},
 	}).AssertServiceUnavailable()
 	assertRegistryManifestStatus(t, app, token, "/v2/public/app/manifests/"+digest, http.StatusOK)
+}
+
+func TestBrowserManagementFailsClosedWhenCurrentAuthorityCannotBeRead(t *testing.T) {
+	app := newHTTPSApplication(t)
+	seedPATFixture(t, app.databasePath, "authority-db-manager", "authority-db-secret", "authority-db@example.test",
+		"repository:public/app:pull,push,delete", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	token := issueManagementBearer(t, app, "authority-db-manager", "authority-db-secret")
+	digest := pushOCIManifest(t, app, token)
+	database := openRegistryFixture(t, app.databasePath)
+	user, err := model.Query[models.User]().WhereEq("email", "authority-db@example.test").First(database.Context(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool().ExecContext(t.Context(), "DROP TABLE user_authorization_rules"); err != nil {
+		t.Fatal(err)
+	}
+
+	app.clock.ActingAs(&user).Post("/repository-tags/delete", url.Values{
+		"repository": {"public/app"},
+		"tag":        {"latest"},
+	}).AssertStatus(http.StatusInternalServerError)
+	tag, err := model.Query[models.RegistryTag]().
+		WhereEq("repository", "public/app").WhereEq("tag", "latest").First(database.Context(t.Context()))
+	if err != nil || tag.DeletedAt != nil {
+		t.Fatalf("content changed despite authority database failure: tag=%+v err=%v (digest %s)", tag, err, digest)
+	}
+}
+
+func TestBrowserDeletionAndMaintenanceBlockShareAdmissionBarrier(t *testing.T) {
+	app := newHTTPSApplication(t)
+	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	seedPATFixture(t, app.databasePath, "racing-manager", "racing-secret", "racing@example.test",
+		"repository:public/app:pull,push,delete", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	token := issueManagementBearer(t, app, "racing-manager", "racing-secret")
+	pushOCIManifest(t, app, token)
+	database := openRegistryFixture(t, app.databasePath)
+	user, err := model.Query[models.User]().WhereEq("email", "racing@example.test").First(database.Context(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	deleteResult := make(chan int, 1)
+	maintenanceResult := make(chan int, 1)
+	var pending sync.WaitGroup
+	pending.Add(2)
+	go func() {
+		defer pending.Done()
+		<-start
+		deleteResult <- app.clock.ActingAs(&user).Post("/repository-tags/delete", url.Values{
+			"repository": {"public/app"},
+			"tag":        {"latest"},
+		}).Status
+	}()
+	go func() {
+		defer pending.Done()
+		<-start
+		maintenanceResult <- app.clock.ActingAs(&admin).
+			PostJSON("/admin/maintenance", map[string]string{"action": "block"}).Status
+	}()
+	close(start)
+	pending.Wait()
+	deleteStatus, maintenanceStatus := <-deleteResult, <-maintenanceResult
+	if maintenanceStatus != http.StatusOK {
+		t.Fatalf("maintenance block returned %d, want %d", maintenanceStatus, http.StatusOK)
+	}
+	if deleteStatus != http.StatusFound && deleteStatus != http.StatusServiceUnavailable {
+		t.Fatalf("concurrent browser deletion returned unexpected status %d", deleteStatus)
+	}
+	if deleteStatus == http.StatusFound {
+		assertRegistryManifestStatus(t, app, token, "/v2/public/app/manifests/latest", http.StatusNotFound)
+		return
+	}
+	assertRegistryManifestStatus(t, app, token, "/v2/public/app/manifests/latest", http.StatusOK)
 }
 
 func issueManagementBearer(t *testing.T, app *httpsApplication, id, secret string) string {
