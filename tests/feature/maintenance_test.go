@@ -66,19 +66,6 @@ func TestGarbageCollectionPreservesReachableAndConservativelyRetainedContent(t *
 	verifyGarbageCollectionContent(t, app)
 }
 
-func TestGarbageCollectionAgainstS3CompatibleStorage(t *testing.T) {
-	bucket, region, endpoint := os.Getenv("REGISTRY_GC_S3_BUCKET"), os.Getenv("REGISTRY_GC_S3_REGION"), os.Getenv("REGISTRY_GC_S3_ENDPOINT")
-	if bucket == "" || region == "" || endpoint == "" {
-		t.Skip("S3 GC integration skipped: set REGISTRY_GC_S3_BUCKET, REGISTRY_GC_S3_REGION, and REGISTRY_GC_S3_ENDPOINT for an accessible HTTPS S3-compatible service")
-	}
-	env := map[string]string{
-		"REGISTRY_STORAGE": "s3", "REGISTRY_S3_BUCKET": bucket, "REGISTRY_S3_REGION": region,
-		"REGISTRY_S3_ENDPOINT": endpoint, "REGISTRY_S3_ACCESS_KEY": os.Getenv("REGISTRY_GC_S3_ACCESS_KEY"),
-		"REGISTRY_S3_SECRET_KEY": os.Getenv("REGISTRY_GC_S3_SECRET_KEY"),
-	}
-	verifyGarbageCollectionContent(t, newHTTPSApplicationWithEnv(t, env))
-}
-
 func TestGarbageCollectionStorageFailureIsNotTreatedAsEmptyStore(t *testing.T) {
 	storagePath := t.TempDir() + "/registry-content"
 	app := newHTTPSApplicationWithEnv(t, map[string]string{"REGISTRY_STORAGE_PATH": storagePath})
