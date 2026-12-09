@@ -15,6 +15,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -153,6 +155,9 @@ func TestRegistryProcessReloadAndShutdown(t *testing.T) {
 	if strings.Count(logs, "Laravel application closed") != 4 {
 		t.Fatalf("Laravel generations were not all closed:\n%s", logs)
 	}
+	if got := strings.Count(logs, "registry browsing reconciliation completed"); got != 1 {
+		t.Fatalf("reload started duplicate reconciliation workers or lost initial recovery: completions=%d\n%s", got, logs)
+	}
 	if strings.Contains(logs, "never-log-this-pat") || strings.Contains(logs, issued.Token) {
 		t.Fatal("operational logs leaked reusable credentials")
 	}
@@ -160,6 +165,86 @@ func TestRegistryProcessReloadAndShutdown(t *testing.T) {
 	process.start()
 	process.waitHealthy()
 	process.stop()
+}
+
+func TestRepeatedCaddyReloadKeepsRegistryHealthyUnderSQLiteContention(t *testing.T) {
+	process := newRegistryProcess(t)
+	seedPATFixture(t, filepath.Join(process.root, "app.sqlite"), "reload-load-pat", "reload-load-secret",
+		"reload-load-user", "repository:reload-load:pull", time.Now().Add(time.Hour))
+	process.start()
+	process.waitHealthy()
+
+	const workers, attempts = 6, 8
+	var successes atomic.Int64
+	var failures atomic.Int64
+	var slowest atomic.Int64
+	start := make(chan struct{})
+	var requests sync.WaitGroup
+	for range workers {
+		requests.Add(1)
+		go func() {
+			defer requests.Done()
+			<-start
+			for range attempts {
+				began := time.Now()
+				request, err := http.NewRequest(http.MethodGet,
+					process.origin+"/api/token?service=registry&scope=repository:reload-load:pull", nil)
+				if err != nil {
+					failures.Add(1)
+					continue
+				}
+				request.SetBasicAuth("reload-load-pat", "reload-load-secret")
+				response, err := process.client.Do(request)
+				if err != nil {
+					failures.Add(1)
+					continue
+				}
+				var issued struct {
+					Token string `json:"token"`
+				}
+				err = json.NewDecoder(response.Body).Decode(&issued)
+				_ = response.Body.Close()
+				if err != nil || response.StatusCode != http.StatusOK || issued.Token == "" {
+					failures.Add(1)
+				} else {
+					successes.Add(1)
+				}
+				elapsed := time.Since(began).Nanoseconds()
+				for prior := slowest.Load(); elapsed > prior && !slowest.CompareAndSwap(prior, elapsed); prior = slowest.Load() {
+				}
+			}
+		}()
+	}
+	close(start)
+	for range 4 {
+		process.reload()
+		process.waitHealthy()
+	}
+	requests.Wait()
+	if got := successes.Load(); got != workers*attempts {
+		t.Fatalf("token issuance lost under reload contention: success=%d failures=%d slowest=%s\n%s",
+			got, failures.Load(), time.Duration(slowest.Load()), process.logs())
+	}
+	if failures.Load() != 0 {
+		t.Fatalf("SQLite contention caused %d failed requests; slowest=%s", failures.Load(), time.Duration(slowest.Load()))
+	}
+	process.stop()
+
+	logs := process.logs()
+	if got := strings.Count(logs, "registry owner started"); got != 1 {
+		t.Fatalf("overlapping reloads started %d registry owners:\n%s", got, logs)
+	}
+	if got := strings.Count(logs, "registry owner stopped"); got != 1 {
+		t.Fatalf("registry owner shutdown count=%d:\n%s", got, logs)
+	}
+	if got := strings.Count(logs, "registry browsing reconciliation completed"); got != 1 {
+		t.Fatalf("reload started duplicate reconciliation workers: completions=%d\n%s", got, logs)
+	}
+	if strings.Contains(logs, "reload-load-secret") {
+		t.Fatal("concurrent operational logs leaked the PAT secret")
+	}
+	t.Logf("SQLite token issuance under 4 reloads: requests=%d max_latency=%s failures=%d owners=1",
+		successes.Load(), time.Duration(slowest.Load()), failures.Load())
 }
 
 func TestDurableMaintenanceBarrierSurvivesCaddyReloadOverlap(t *testing.T) {

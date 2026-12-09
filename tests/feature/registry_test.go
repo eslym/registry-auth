@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -599,10 +600,21 @@ localhost:%d {
 		target.RawQuery = query.Encode()
 		blob := location(do("PUT", target.String(), nil, http.StatusCreated))
 		resp = do("GET", blob, nil, http.StatusOK)
-		got, err := io.ReadAll(resp.Body)
+		first := make([]byte, 64*1024)
+		n, err := io.ReadFull(resp.Body, first)
+		if err != nil {
+			resp.Body.Close()
+			t.Fatal(err)
+		}
+		if err := caddy.Load(config, true); err != nil {
+			resp.Body.Close()
+			t.Fatalf("reload during large registry read: %v", err)
+		}
+		rest, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		got := append(first[:n], rest...)
 		if err != nil || !bytes.Equal(got, data) {
-			t.Fatalf("content roundtrip mismatch: bytes=%d err=%v", len(got), err)
+			t.Fatalf("content roundtrip across reload mismatch: bytes=%d err=%v", len(got), err)
 		}
 	})
 
@@ -659,6 +671,20 @@ localhost:%d {
 	if response.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("authorization did not fail closed when the database was unavailable: status=%d", response.StatusCode)
 	}
+
+	runtime.GC()
+	goroutinesBefore := runtime.NumGoroutine()
+	for range 8 {
+		if err := caddy.Load(config, true); err != nil {
+			t.Fatalf("reload during goroutine trend measurement: %v", err)
+		}
+	}
+	runtime.GC()
+	goroutinesAfter := runtime.NumGoroutine()
+	if goroutinesAfter > goroutinesBefore+12 {
+		t.Fatalf("eight real Caddy reloads left goroutines growing: before=%d after=%d", goroutinesBefore, goroutinesAfter)
+	}
+	t.Logf("goroutine trend over 8 Caddy reloads: before=%d after=%d", goroutinesBefore, goroutinesAfter)
 }
 
 func seedPATFixture(t *testing.T, path, id, secret, subject, scope string, expires time.Time) {
