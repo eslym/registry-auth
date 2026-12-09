@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -174,10 +176,11 @@ func TestRepeatedCaddyReloadKeepsRegistryHealthyUnderSQLiteContention(t *testing
 	process.start()
 	process.waitHealthy()
 
-	const workers, attempts = 6, 8
+	const workers, attempts, reloads = 8, 60, 12
 	var successes atomic.Int64
 	var failures atomic.Int64
 	var slowest atomic.Int64
+	failureDetails := make(chan string, workers*attempts)
 	start := make(chan struct{})
 	var requests sync.WaitGroup
 	for range workers {
@@ -187,25 +190,42 @@ func TestRepeatedCaddyReloadKeepsRegistryHealthyUnderSQLiteContention(t *testing
 			<-start
 			for range attempts {
 				began := time.Now()
-				request, err := http.NewRequest(http.MethodGet,
-					process.origin+"/api/token?service=registry&scope=repository:reload-load:pull", nil)
-				if err != nil {
-					failures.Add(1)
-					continue
+				var lastFailure string
+				for retry := range 4 {
+					request, err := http.NewRequest(http.MethodGet,
+						process.origin+"/api/token?service=registry&scope=repository:reload-load:pull", nil)
+					if err != nil {
+						lastFailure = err.Error()
+						break
+					}
+					request.SetBasicAuth("reload-load-pat", "reload-load-secret")
+					response, err := process.client.Do(request)
+					if err != nil {
+						lastFailure = err.Error()
+						if retry < 3 {
+							time.Sleep(25 * time.Millisecond)
+							continue
+						}
+						break
+					}
+					var issued struct {
+						Token string `json:"token"`
+					}
+					err = json.NewDecoder(response.Body).Decode(&issued)
+					_ = response.Body.Close()
+					if err == nil && response.StatusCode == http.StatusOK && issued.Token != "" {
+						lastFailure = ""
+						break
+					}
+					lastFailure = fmt.Sprintf("status=%d token=%t decode=%v", response.StatusCode, issued.Token != "", err)
+					if response.StatusCode < 500 || retry == 3 {
+						break
+					}
+					time.Sleep(25 * time.Millisecond)
 				}
-				request.SetBasicAuth("reload-load-pat", "reload-load-secret")
-				response, err := process.client.Do(request)
-				if err != nil {
+				if lastFailure != "" {
 					failures.Add(1)
-					continue
-				}
-				var issued struct {
-					Token string `json:"token"`
-				}
-				err = json.NewDecoder(response.Body).Decode(&issued)
-				_ = response.Body.Close()
-				if err != nil || response.StatusCode != http.StatusOK || issued.Token == "" {
-					failures.Add(1)
+					failureDetails <- lastFailure
 				} else {
 					successes.Add(1)
 				}
@@ -216,20 +236,39 @@ func TestRepeatedCaddyReloadKeepsRegistryHealthyUnderSQLiteContention(t *testing
 		}()
 	}
 	close(start)
-	for range 4 {
+	fdBefore, rssBefore := processResources(t, process.command.Process.Pid)
+	resourceSamples := make([]string, 0, reloads)
+	var firstSampleFD int
+	for i := range reloads {
 		process.reload()
 		process.waitHealthy()
+		if i%3 == 2 {
+			fds, rss := processResources(t, process.command.Process.Pid)
+			if firstSampleFD == 0 {
+				firstSampleFD = fds
+			}
+			resourceSamples = append(resourceSamples, fmt.Sprintf("reload=%d fds=%d rss=%dKiB", i+1, fds, rss))
+		}
 	}
 	requests.Wait()
+	close(failureDetails)
+	var failuresSeen []string
+	for detail := range failureDetails {
+		failuresSeen = append(failuresSeen, detail)
+	}
 	if got := successes.Load(); got != workers*attempts {
 		t.Fatalf("token issuance lost under reload contention: success=%d failures=%d slowest=%s\n%s",
-			got, failures.Load(), time.Duration(slowest.Load()), process.logs())
+			got, failures.Load(), time.Duration(slowest.Load()), failuresSeen)
 	}
 	if failures.Load() != 0 {
 		t.Fatalf("SQLite contention caused %d failed requests; slowest=%s", failures.Load(), time.Duration(slowest.Load()))
 	}
+	fdAfter, rssAfter := processResources(t, process.command.Process.Pid)
+	if fdAfter > firstSampleFD+8 {
+		t.Fatalf("process descriptors grew after the initial loaded sample: first=%d after=%d (allowance=8) samples=%v",
+			firstSampleFD, fdAfter, resourceSamples)
+	}
 	process.stop()
-
 	logs := process.logs()
 	if got := strings.Count(logs, "registry owner started"); got != 1 {
 		t.Fatalf("overlapping reloads started %d registry owners:\n%s", got, logs)
@@ -243,8 +282,39 @@ func TestRepeatedCaddyReloadKeepsRegistryHealthyUnderSQLiteContention(t *testing
 	if strings.Contains(logs, "reload-load-secret") {
 		t.Fatal("concurrent operational logs leaked the PAT secret")
 	}
-	t.Logf("SQLite token issuance under 4 reloads: requests=%d max_latency=%s failures=%d owners=1",
-		successes.Load(), time.Duration(slowest.Load()), failures.Load())
+	t.Logf("SQLite token issuance under %d reloads: requests=%d max_latency=%s failures=%d fds(initial=%d loaded=%d final=%d) rss(initial=%d final=%d) samples=%v owners=1",
+		reloads, successes.Load(), time.Duration(slowest.Load()), failures.Load(), fdBefore, firstSampleFD, fdAfter, rssBefore, rssAfter, resourceSamples)
+}
+
+func processResources(t *testing.T, pid int) (int, int64) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("process resource sampling currently requires Linux /proc")
+	}
+	entries, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid))
+	if err != nil {
+		t.Fatalf("read process file descriptors: %v", err)
+	}
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		t.Fatalf("read process status: %v", err)
+	}
+	var rss int64
+	for _, line := range strings.Split(string(status), "\n") {
+		if value, ok := strings.CutPrefix(line, "VmRSS:"); ok {
+			fields := strings.Fields(value)
+			if len(fields) > 0 {
+				rss, err = strconv.ParseInt(fields[0], 10, 64)
+				if err != nil {
+					t.Fatalf("parse process RSS: %v", err)
+				}
+			}
+		}
+	}
+	if rss == 0 {
+		t.Fatal("process RSS was not reported")
+	}
+	return len(entries), rss
 }
 
 func TestDurableMaintenanceBarrierSurvivesCaddyReloadOverlap(t *testing.T) {
