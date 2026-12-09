@@ -22,6 +22,7 @@ import (
 	"github.com/distribution/distribution/v3/registry/auth"
 	"github.com/distribution/distribution/v3/registry/handlers"
 	diststorage "github.com/distribution/distribution/v3/registry/storage"
+	"github.com/distribution/distribution/v3/registry/storage/driver"
 	"github.com/distribution/distribution/v3/registry/storage/driver/factory"
 	_ "github.com/distribution/distribution/v3/registry/storage/driver/filesystem"
 	_ "github.com/distribution/distribution/v3/registry/storage/driver/s3-aws"
@@ -134,6 +135,7 @@ type Handler struct {
 	eventServer    *http.Server
 	eventListener  net.Listener
 	namespace      distribution.Namespace
+	storageDriver  driver.StorageDriver
 	storageCloser  io.Closer
 	reconcileMu    sync.Mutex
 	status         *projectionStatus
@@ -346,7 +348,8 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 	handler = &Handler{
 		app: app, tokenDB: pool, tokenLifetime: c.TokenLifetime, cancel: cancel,
 		eventServer: eventServer, eventListener: eventListener, namespace: namespace,
-		status: status, reconcileDone: make(chan struct{}),
+		storageDriver: storageDriver,
+		status:        status, reconcileDone: make(chan struct{}),
 		writesBlocked: maintenance.Blocked || !maintenance.Ready,
 	}
 	handler.writersDrained = sync.NewCond(&handler.admissionMu)
@@ -583,6 +586,10 @@ func (h *Handler) auditContentChange(ctx context.Context, actor, repositoryName,
 func (h *Handler) SetMaintenance(ctx context.Context, blocked bool, actor string) error {
 	h.maintenanceMu.Lock()
 	defer h.maintenanceMu.Unlock()
+	return h.setMaintenanceLocked(ctx, blocked, actor)
+}
+
+func (h *Handler) setMaintenanceLocked(ctx context.Context, blocked bool, actor string) error {
 	h.admissionMu.Lock()
 	h.writesBlocked = true
 	h.admissionMu.Unlock()
@@ -662,6 +669,69 @@ func (h *Handler) SetMaintenance(ctx context.Context, blocked bool, actor string
 		h.admissionMu.Unlock()
 	}
 	return nil
+}
+
+func (h *Handler) GarbageCollect(ctx context.Context, actor string) error {
+	h.maintenanceMu.Lock()
+	defer h.maintenanceMu.Unlock()
+
+	if err := h.setMaintenanceLocked(ctx, true, actor); err != nil {
+		return err
+	}
+	err := h.collectGarbage(ctx)
+	err = errors.Join(err, h.reconcile(ctx))
+
+	outcome, auditOutcome := "collected", "success"
+	if err != nil {
+		outcome, auditOutcome = "failed", "failure"
+	}
+	updatedAt := date.Now(ctx).Unix()
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	persistErr := db.Transaction(h.tokenDB.Context(persistCtx), func(tx context.Context) error {
+		updated, updateErr := model.Query[models.RegistryMaintenance]().WhereEq("id", 1).Update(tx, db.Values{
+			"blocked": true, "ready": err == nil, "actor": actor,
+			"outcome": outcome, "updated_at_unix": updatedAt,
+		})
+		if updateErr != nil {
+			return updateErr
+		}
+		if updated != 1 {
+			return fmt.Errorf("registry maintenance state is missing")
+		}
+		return model.Create(tx, &models.SecurityAuditEvent{
+			Actor: actor, Target: "registry", Event: "maintenance.garbage_collected",
+			Outcome: auditOutcome, OccurredAt: updatedAt,
+		})
+	})
+	if persistErr != nil {
+		auditErr := model.Create(h.tokenDB.Context(persistCtx), &models.SecurityAuditEvent{
+			Actor: actor, Target: "registry", Event: "maintenance.garbage_collected",
+			Outcome: "failure", OccurredAt: updatedAt,
+		})
+		return errors.Join(err, fmt.Errorf("persist garbage collection result: %w", persistErr), auditErr)
+	}
+	return err
+}
+
+func (h *Handler) collectGarbage(ctx context.Context) error {
+	_, err := h.storageDriver.List(ctx, "/docker/registry/v2/repositories")
+	if errors.As(err, new(driver.PathNotFoundError)) {
+		_, blobErr := h.storageDriver.List(ctx, "/docker/registry/v2/blobs")
+		if errors.As(blobErr, new(driver.PathNotFoundError)) {
+			return nil
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("inspect registry repositories before garbage collection: %w", err)
+	}
+	if _, err := h.storageDriver.List(ctx, "/docker/registry/v2/blobs"); err != nil {
+		return fmt.Errorf("inspect registry blobs before garbage collection: %w", err)
+	}
+	return diststorage.MarkAndSweep(ctx, h.storageDriver, h.namespace, diststorage.GCOpts{
+		RemoveUntagged: false,
+		Quiet:          true,
+	})
 }
 
 func (h *Handler) releaseWriter() {

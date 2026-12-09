@@ -39,6 +39,43 @@ func TestMaintenanceControlsAreAdministratorOnly(t *testing.T) {
 		AssertServiceUnavailable()
 }
 
+func TestAdministratorsCanCollectGarbageWithoutReopeningWrites(t *testing.T) {
+	app := newHTTPSApplication(t)
+	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
+
+	app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "gc"}).
+		AssertOK().AssertInertia("Admin/Maintenance/Index").
+		AssertProp("blocked", true).AssertProp("ready", true).AssertProp("outcome", "collected")
+	app.clock.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor": admin.Email, "target": "registry", "event": "maintenance.garbage_collected", "outcome": "success",
+	})
+	writeRegistryRequest(t, app, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusServiceUnavailable)
+	app.clock.ActingAs(&admin).Get("/admin/maintenance").AssertOK().
+		AssertInertia("Admin/Maintenance/Index").AssertProp("outcome", "collected")
+	app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "recover"}).
+		AssertOK().AssertProp("blocked", false)
+}
+
+func TestGarbageCollectionResultFailureStaysBlockedAfterRestart(t *testing.T) {
+	app := newHTTPSApplication(t)
+	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	database := openRegistryFixture(t, app.databasePath)
+	_, err := database.Pool().ExecContext(t.Context(), `CREATE TRIGGER reject_gc_result BEFORE UPDATE ON registry_maintenance
+		WHEN NEW.outcome = 'collected' BEGIN SELECT RAISE(ABORT, 'simulated result persistence failure'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "gc"}).
+		AssertStatus(500)
+	app.restartRegistry(t)
+	writeRegistryRequest(t, app, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusServiceUnavailable)
+	app.clock.ActingAs(&admin).Get("/admin/maintenance/status").AssertOK().
+		AssertJSON(map[string]any{"blocked": true, "ready": true, "outcome": "blocked"})
+	app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "recover"}).
+		AssertOK().AssertProp("blocked", false)
+}
+
 func TestMaintenanceWaitsForAnAdmittedStreamingUpload(t *testing.T) {
 	app := newHTTPSApplication(t)
 	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })

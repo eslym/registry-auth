@@ -17,7 +17,7 @@ type Change struct {
 }
 
 func (f *Change) Rules() validation.Rules {
-	return validation.For(f, rule.Field(&f.Action, rule.Required, rule.In("block", "recover")))
+	return validation.For(f, rule.Field(&f.Action, rule.Required, rule.In("block", "recover", "gc")))
 }
 
 func Index(r *web.Request) *web.Response {
@@ -54,12 +54,16 @@ func Update(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	user := models.CurrentUser(r)
-	blocked := form.Action == "block"
 	registry := services.From(r).Registry
 	if registry == nil {
 		return web.Abort(503)
 	}
-	if err := registry.SetMaintenance(r, blocked, user.Email); err != nil {
+	if form.Action == "gc" {
+		err = registry.GarbageCollect(r, user.Email)
+	} else {
+		err = registry.SetMaintenance(r, form.Action == "block", user.Email)
+	}
+	if err != nil {
 		return web.Fail(err)
 	}
 	return web.Redirect("/admin/maintenance")

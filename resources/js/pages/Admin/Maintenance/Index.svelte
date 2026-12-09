@@ -11,11 +11,11 @@
     };
 
     let { blocked, ready, actor, outcome, updated_at_unix }: Props = $props();
-    const form = useForm({ action: '' as 'block' | 'recover' | '' });
+    const form = useForm({ action: '' as 'block' | 'recover' | 'gc' | '' });
 
     const canRecover = $derived(blocked && (ready || outcome === 'failed'));
 
-    function submit(action: 'block' | 'recover') {
+    function submit(action: 'block' | 'recover' | 'gc') {
         form.action = action;
         form.post('/admin/maintenance');
     }
@@ -63,8 +63,11 @@
 
         <section aria-labelledby="maintenance-actions" class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
             <h2 id="maintenance-actions" class="text-lg font-semibold">Maintenance controls</h2>
-            <p class="mt-1 text-sm text-slate-600">Blocking pauses registry changes. Recovering allows changes again.</p>
+            <p class="mt-1 text-sm text-slate-600">Garbage collection blocks changes until you explicitly recover the registry.</p>
             <div class="mt-4 flex flex-wrap gap-3">
+                <button type="button" onclick={() => submit('gc')} disabled={form.processing || !ready} class="rounded-md bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 focus:outline-2 focus:outline-offset-2 focus:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
+                    {form.processing && form.action === 'gc' ? 'Collecting…' : 'Run garbage collection'}
+                </button>
                 {#if !blocked}
                     <button type="button" onclick={() => submit('block')} disabled={form.processing || !ready} class="rounded-md bg-amber-700 px-4 py-2 text-sm font-medium text-white hover:bg-amber-800 focus:outline-2 focus:outline-offset-2 focus:outline-amber-700 disabled:cursor-not-allowed disabled:opacity-60">
                         {form.processing && form.action === 'block' ? 'Blocking…' : 'Block changes'}

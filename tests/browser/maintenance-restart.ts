@@ -61,6 +61,17 @@ try {
     );
     assert.equal(writeAfterRecovery, 401, 'public recovery reopens writes without granting registry authority');
     console.log('MAINTENANCE_RECOVERED');
+
+    await page.getByRole('button', { name: 'Run garbage collection' }).click();
+    await page.getByText('collected', { exact: true }).waitFor();
+    await page.getByText('Changes are blocked', { exact: true }).waitFor();
+    const blockedAfterCollection = await page.evaluate(
+        async () => (await fetch('/v2/process-restart/blobs/uploads/', { method: 'POST' })).status,
+    );
+    assert.equal(blockedAfterCollection, 503, 'garbage collection remains blocked until explicit recovery');
+    await page.getByRole('button', { name: 'Allow changes' }).click();
+    await page.getByText('Changes are allowed', { exact: true }).waitFor();
+    console.log('MAINTENANCE_GC_RECOVERED');
 } finally {
     await browser.close();
 }
