@@ -3,11 +3,15 @@ package feature_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -56,6 +60,257 @@ func TestAdministratorsCanCollectGarbageWithoutReopeningWrites(t *testing.T) {
 		AssertOK().AssertProp("blocked", false)
 }
 
+func TestGarbageCollectionPreservesReachableAndConservativelyRetainedContent(t *testing.T) {
+	app := newHTTPSApplication(t)
+	verifyGarbageCollectionContent(t, app)
+}
+
+func TestGarbageCollectionAgainstS3CompatibleStorage(t *testing.T) {
+	bucket, region, endpoint := os.Getenv("REGISTRY_GC_S3_BUCKET"), os.Getenv("REGISTRY_GC_S3_REGION"), os.Getenv("REGISTRY_GC_S3_ENDPOINT")
+	if bucket == "" || region == "" || endpoint == "" {
+		t.Skip("S3 GC integration skipped: set REGISTRY_GC_S3_BUCKET, REGISTRY_GC_S3_REGION, and REGISTRY_GC_S3_ENDPOINT for an accessible HTTPS S3-compatible service")
+	}
+	env := map[string]string{
+		"REGISTRY_STORAGE": "s3", "REGISTRY_S3_BUCKET": bucket, "REGISTRY_S3_REGION": region,
+		"REGISTRY_S3_ENDPOINT": endpoint, "REGISTRY_S3_ACCESS_KEY": os.Getenv("REGISTRY_GC_S3_ACCESS_KEY"),
+		"REGISTRY_S3_SECRET_KEY": os.Getenv("REGISTRY_GC_S3_SECRET_KEY"),
+	}
+	verifyGarbageCollectionContent(t, newHTTPSApplicationWithEnv(t, env))
+}
+
+func TestGarbageCollectionStorageFailureIsNotTreatedAsEmptyStore(t *testing.T) {
+	storagePath := t.TempDir() + "/registry-content"
+	app := newHTTPSApplicationWithEnv(t, map[string]string{"REGISTRY_STORAGE_PATH": storagePath})
+	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	movedPath := storagePath + "-unavailable"
+	if err := os.Rename(storagePath, movedPath); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Rename(movedPath, storagePath); err != nil {
+			t.Errorf("restore registry storage fixture: %v", err)
+		}
+	})
+
+	app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "gc"}).
+		AssertStatus(http.StatusInternalServerError)
+	app.clock.ActingAs(&admin).Get("/admin/maintenance/status").AssertOK().
+		AssertJSON(map[string]any{"blocked": true, "ready": false, "outcome": "failed"})
+}
+
+func TestConcurrentGarbageCollectionRequestsAreSerialized(t *testing.T) {
+	app := newHTTPSApplication(t)
+	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	start := make(chan struct{})
+	results := make(chan int, 2)
+	for range 2 {
+		go func() {
+			<-start
+			results <- app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "gc"}).Status
+		}()
+	}
+	close(start)
+	for range 2 {
+		if status := <-results; status != http.StatusOK {
+			t.Errorf("garbage collection returned %d, want %d", status, http.StatusOK)
+		}
+	}
+	app.clock.AssertDatabaseCount("security_audit_events", 4)
+	app.clock.ActingAs(&admin).Get("/admin/maintenance/status").AssertOK().
+		AssertJSON(map[string]any{"blocked": true, "ready": true, "outcome": "collected"})
+}
+
+func verifyGarbageCollectionContent(t *testing.T, app *httpsApplication) {
+	t.Helper()
+	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	seedPATFixture(t, app.databasePath, "gc-pat", "gc-secret", "gc-user",
+		"repository:gc-one:pull,push repository:gc-two:pull,push", time.Now().Add(time.Hour))
+	bearer := registryBearer(t, app, "gc-pat", "gc-secret", "repository:gc-one:pull,push")
+	secondBearer := registryBearer(t, app, "gc-pat", "gc-secret", "repository:gc-two:pull,push repository:gc-one:pull")
+
+	layer := []byte("shared layer content that must survive collection")
+	layerDigest := putRegistryBlob(t, app, bearer, "gc-one", layer)
+	emptyDigest := putRegistryBlob(t, app, bearer, "gc-one", nil)
+	putRegistryBlob(t, app, secondBearer, "gc-two", nil)
+	mountRegistryBlob(t, app, secondBearer, "gc-two", "gc-one", layerDigest)
+	manifest := func(name, digest string) []byte {
+		data, err := json.Marshal(map[string]any{
+			"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+			"config":      map[string]any{"mediaType": "application/vnd.oci.empty.v1+json", "digest": digest, "size": 0},
+			"layers":      []any{map[string]any{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": layerDigest, "size": len(layer)}},
+			"annotations": map[string]string{"fixture": name},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	child := manifest("referenced-child", emptyDigest)
+	childDigest := pushRegistryManifest(t, app, bearer, "gc-one", child)
+	index, err := json.Marshal(map[string]any{
+		"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+		"manifests": []any{map[string]any{"mediaType": "application/vnd.oci.image.manifest.v1+json",
+			"digest": childDigest, "size": len(child), "platform": map[string]string{"os": "linux", "architecture": "amd64"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushRegistryManifest(t, app, bearer, "gc-one", index, "latest")
+	pushRegistryManifest(t, app, secondBearer, "gc-two", manifest("shared-layer", emptyDigest), "latest")
+	untagged := manifest("untagged-manifest", emptyDigest)
+	untaggedDigest := pushRegistryManifest(t, app, bearer, "gc-one", untagged)
+
+	app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "gc"}).
+		AssertOK().AssertProp("outcome", "collected")
+
+	for _, content := range []struct {
+		repository, reference string
+		want                  []byte
+	}{
+		{"gc-one", "latest", index}, {"gc-one", childDigest, child},
+		{"gc-one", untaggedDigest, untagged}, {"gc-two", "latest", manifest("shared-layer", emptyDigest)},
+	} {
+		requestBearer := bearer
+		if content.repository == "gc-two" {
+			requestBearer = secondBearer
+		}
+		response := registryRequest(t, app, http.MethodGet,
+			"/v2/"+content.repository+"/manifests/"+content.reference, requestBearer, nil)
+		got, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != http.StatusOK || !bytes.Equal(got, content.want) {
+			t.Fatalf("manifest %s@%s after GC: status=%d bytes=%d err=%v", content.repository, content.reference, response.StatusCode, len(got), err)
+		}
+	}
+	response := registryRequest(t, app, http.MethodGet, "/v2/gc-two/blobs/"+layerDigest, secondBearer, nil)
+	got, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK || !bytes.Equal(got, layer) {
+		t.Fatalf("shared layer after GC: status=%d bytes=%d err=%v", response.StatusCode, len(got), err)
+	}
+}
+
+func registryBearer(t *testing.T, app *httpsApplication, patID, secret, scope string) string {
+	t.Helper()
+	query := url.Values{"service": {"registry"}}
+	for _, requested := range strings.Fields(scope) {
+		query.Add("scope", requested)
+	}
+	request, err := http.NewRequest(http.MethodGet, app.origin+"/api/token?"+query.Encode(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.SetBasicAuth(patID, secret)
+	response, err := app.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var token struct {
+		Token string `json:"token"`
+	}
+	if response.StatusCode != http.StatusOK {
+		data, _ := io.ReadAll(response.Body)
+		t.Fatalf("issue registry bearer: status=%d body=%q", response.StatusCode, data)
+	}
+	if err := json.NewDecoder(response.Body).Decode(&token); err != nil {
+		t.Fatal(err)
+	}
+	if token.Token == "" {
+		t.Fatalf("issue registry bearer: status=%d", response.StatusCode)
+	}
+	return token.Token
+}
+
+func putRegistryBlob(t *testing.T, app *httpsApplication, bearer, repository string, content []byte) string {
+	t.Helper()
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(content))
+	start := registryRequest(t, app, http.MethodPost, "/v2/"+repository+"/blobs/uploads/", bearer, nil)
+	location := start.Header.Get("Location")
+	start.Body.Close()
+	if start.StatusCode != http.StatusAccepted || location == "" {
+		t.Fatalf("start blob upload: status=%d location=%q", start.StatusCode, location)
+	}
+	target := location
+	if !strings.HasPrefix(target, "https://") {
+		target = app.origin + target
+	}
+	parsed, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	query.Set("digest", digest)
+	parsed.RawQuery = query.Encode()
+	response := registryRequest(t, app, http.MethodPut, parsed.String(), bearer, bytes.NewReader(content))
+	response.Body.Close()
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("upload blob %s: status=%d", digest, response.StatusCode)
+	}
+	return digest
+}
+
+func mountRegistryBlob(t *testing.T, app *httpsApplication, bearer, repository, source, digest string) {
+	t.Helper()
+	response := registryRequest(t, app, http.MethodPost,
+		"/v2/"+repository+"/blobs/uploads/?mount="+url.QueryEscape(digest)+"&from="+url.QueryEscape(source), bearer, nil)
+	response.Body.Close()
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("mount shared blob %s: status=%d", digest, response.StatusCode)
+	}
+}
+
+func pushRegistryManifest(t *testing.T, app *httpsApplication, bearer, repository string, content []byte, tag ...string) string {
+	t.Helper()
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(content))
+	reference := digest
+	if len(tag) > 0 {
+		reference = tag[0]
+	}
+	response := registryRequest(t, app, http.MethodPut, "/v2/"+repository+"/manifests/"+reference, bearer, bytes.NewReader(content))
+	response.Body.Close()
+	if response.StatusCode != http.StatusCreated {
+		t.Fatalf("push manifest %s: status=%d", reference, response.StatusCode)
+	}
+	return digest
+}
+
+func registryRequest(t *testing.T, app *httpsApplication, method, path, bearer string, body io.Reader) *http.Response {
+	t.Helper()
+	target := path
+	if !strings.HasPrefix(path, "https://") {
+		target = app.origin + path
+	}
+	var content []byte
+	if body != nil {
+		var err error
+		content, err = io.ReadAll(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	request, err := http.NewRequest(method, target, bytes.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+bearer)
+	if strings.Contains(path, "/manifests/") {
+		request.Header.Set("Accept", "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json")
+	}
+	if method == http.MethodPut && strings.Contains(path, "/manifests/") {
+		mediaType := "application/vnd.oci.image.manifest.v1+json"
+		if bytes.Contains(content, []byte("application/vnd.oci.image.index.v1+json")) {
+			mediaType = "application/vnd.oci.image.index.v1+json"
+		}
+		request.Header.Set("Content-Type", mediaType)
+	}
+	response, err := app.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response
+}
+
 func TestGarbageCollectionResultFailureStaysBlockedAfterRestart(t *testing.T) {
 	app := newHTTPSApplication(t)
 	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
@@ -76,7 +331,7 @@ func TestGarbageCollectionResultFailureStaysBlockedAfterRestart(t *testing.T) {
 		AssertOK().AssertProp("blocked", false)
 }
 
-func TestMaintenanceWaitsForAnAdmittedStreamingUpload(t *testing.T) {
+func TestGarbageCollectionWaitsForAnAdmittedStreamingUpload(t *testing.T) {
 	app := newHTTPSApplication(t)
 	admin := app.clock.Create(factories.User, func(user *models.User) { user.Administrator = true })
 	seedPATFixture(t, app.databasePath, "drain-pat", "drain-secret", "drain-user",
@@ -154,8 +409,8 @@ func TestMaintenanceWaitsForAnAdmittedStreamingUpload(t *testing.T) {
 
 	maintenanceDone := make(chan struct{})
 	go func() {
-		app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "block"}).
-			AssertOK().AssertProp("blocked", true).AssertProp("ready", true)
+		app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "gc"}).
+			AssertOK().AssertProp("blocked", true).AssertProp("ready", true).AssertProp("outcome", "collected")
 		close(maintenanceDone)
 	}()
 	select {

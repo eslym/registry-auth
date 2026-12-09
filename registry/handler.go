@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -715,18 +716,35 @@ func (h *Handler) GarbageCollect(ctx context.Context, actor string) error {
 }
 
 func (h *Handler) collectGarbage(ctx context.Context) error {
-	_, err := h.storageDriver.List(ctx, "/docker/registry/v2/repositories")
-	if errors.As(err, new(driver.PathNotFoundError)) {
-		_, blobErr := h.storageDriver.List(ctx, "/docker/registry/v2/blobs")
-		if errors.As(blobErr, new(driver.PathNotFoundError)) {
-			return nil
+	if _, err := h.storageDriver.List(ctx, "/"); err != nil {
+		return fmt.Errorf("inspect registry storage before garbage collection: %w", err)
+	}
+	repositories, err := h.storageDriver.List(ctx, "/docker/registry/v2/repositories")
+	repositoriesMissing := errors.As(err, new(driver.PathNotFoundError))
+	if err != nil {
+		if !repositoriesMissing {
+			return fmt.Errorf("inspect registry repositories before garbage collection: %w", err)
 		}
 	}
-	if err != nil {
-		return fmt.Errorf("inspect registry repositories before garbage collection: %w", err)
+	_, blobErr := h.storageDriver.List(ctx, "/docker/registry/v2/blobs")
+	blobsMissing := errors.As(blobErr, new(driver.PathNotFoundError))
+	if blobErr != nil && !blobsMissing {
+		return fmt.Errorf("inspect registry blobs before garbage collection: %w", blobErr)
 	}
-	if _, err := h.storageDriver.List(ctx, "/docker/registry/v2/blobs"); err != nil {
-		return fmt.Errorf("inspect registry blobs before garbage collection: %w", err)
+	if repositoriesMissing && blobsMissing {
+		return nil
+	}
+	if blobsMissing {
+		for _, repository := range repositories {
+			_, manifestErr := h.storageDriver.List(ctx, path.Join("/docker/registry/v2/repositories", repository, "_manifests"))
+			if manifestErr == nil {
+				return fmt.Errorf("registry manifests exist but the blob store is missing")
+			}
+			if !errors.As(manifestErr, new(driver.PathNotFoundError)) {
+				return fmt.Errorf("inspect registry manifests before garbage collection: %w", manifestErr)
+			}
+		}
+		return nil
 	}
 	return diststorage.MarkAndSweep(ctx, h.storageDriver, h.namespace, diststorage.GCOpts{
 		RemoveUntagged: false,
