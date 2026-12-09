@@ -194,6 +194,14 @@ func TestFailedMaintenanceTransitionPersistsFailClosedState(t *testing.T) {
 	})
 	app.restartRegistry(t)
 	writeRegistryRequest(t, app, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusServiceUnavailable)
+
+	_, err = database.Pool().ExecContext(t.Context(), "DROP TRIGGER reject_draining")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "recover"}).
+		AssertOK().AssertInertia("Admin/Maintenance/Index").AssertProp("blocked", false)
+	writeRegistryRequest(t, app, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusUnauthorized)
 }
 
 func TestCanceledMaintenanceContextStillPersistsFailClosedState(t *testing.T) {

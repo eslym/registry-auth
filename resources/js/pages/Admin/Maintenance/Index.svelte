@@ -13,6 +13,8 @@
     let { blocked, ready, actor, outcome, updated_at_unix }: Props = $props();
     const form = useForm({ action: '' as 'block' | 'recover' | '' });
 
+    const canRecover = $derived(blocked && (ready || outcome === 'failed'));
+
     function submit(action: 'block' | 'recover') {
         form.action = action;
         form.post('/admin/maintenance');
@@ -68,13 +70,17 @@
                         {form.processing && form.action === 'block' ? 'Blocking…' : 'Block changes'}
                     </button>
                 {:else}
-                    <button type="button" onclick={() => submit('recover')} disabled={form.processing || !ready} class="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 focus:outline-2 focus:outline-offset-2 focus:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60">
+                    <button type="button" onclick={() => submit('recover')} disabled={form.processing || !canRecover} class="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 focus:outline-2 focus:outline-offset-2 focus:outline-slate-900 disabled:cursor-not-allowed disabled:opacity-60">
                         {form.processing && form.action === 'recover' ? 'Recovering…' : 'Allow changes'}
                     </button>
                 {/if}
             </div>
-            {#if !ready}
-                <p class="mt-3 text-sm text-amber-800">The registry must be ready before its maintenance state can be changed.</p>
+            {#if blocked && outcome === 'failed'}
+                <p class="mt-3 text-sm text-amber-800">The registry remains blocked. Recovery waits for active changes and writes to finish.</p>
+            {:else if blocked && outcome === 'draining' && !ready}
+                <p class="mt-3 text-sm text-amber-800">Wait for active changes to finish before recovering.</p>
+            {:else if !ready}
+                <p class="mt-3 text-sm text-amber-800">Wait for the registry to be ready before blocking changes.</p>
             {/if}
             {#if form.errors.action}
                 <p role="alert" class="mt-3 text-sm text-red-700">{form.errors.action}</p>

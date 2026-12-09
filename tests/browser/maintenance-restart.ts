@@ -25,13 +25,23 @@ try {
     await page.waitForURL('**/dashboard');
 
     await page.goto(`${origin}/admin/maintenance`);
+    const failedTransition = page.waitForResponse(
+        (response) =>
+            response.request().method() === 'POST' && new URL(response.url()).pathname === '/admin/maintenance',
+    );
     await page.getByRole('button', { name: 'Block changes' }).click();
+    await failedTransition;
+    await page.goto(`${origin}/admin/maintenance`);
     await page.getByText('Changes are blocked', { exact: true }).waitFor();
+    await page.getByText('failed', { exact: true }).waitFor();
+    await page
+        .getByText('The registry remains blocked. Recovery waits for active changes and writes to finish.')
+        .waitFor();
     const blockedWrite = await page.evaluate(
         async () => (await fetch('/v2/process-restart/blobs/uploads/', { method: 'POST' })).status,
     );
-    assert.equal(blockedWrite, 503, 'public registry mutation is blocked before process restart');
-    console.log('MAINTENANCE_BLOCKED');
+    assert.equal(blockedWrite, 503, 'failed maintenance transition leaves public writes blocked');
+    console.log('MAINTENANCE_FAILED_VISIBLE');
 
     const commands = createInterface({ input: process.stdin });
     await new Promise<void>((resolve) => commands.once('line', () => resolve()));
@@ -39,9 +49,11 @@ try {
     const blockedAfterRestart = await page.evaluate(
         async () => (await fetch('/v2/process-restart/blobs/uploads/', { method: 'POST' })).status,
     );
-    assert.equal(blockedAfterRestart, 503, 'persisted maintenance survives process restart');
+    assert.equal(blockedAfterRestart, 503, 'persisted failed maintenance remains blocked after restart');
 
     await page.goto(`${origin}/admin/maintenance`);
+    await page.getByText('failed', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Allow changes' }).isEnabled(), true);
     await page.getByRole('button', { name: 'Allow changes' }).click();
     await page.getByText('Changes are allowed', { exact: true }).waitFor();
     const writeAfterRecovery = await page.evaluate(

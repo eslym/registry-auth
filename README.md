@@ -93,7 +93,14 @@ while an owner is active is rejected: restart to change it. Last-generation
 cleanup drains admitted registry requests, invokes Distribution `App.Shutdown`,
 closes the shared authorization/issuance SQL pool, and closes Laravel.
 Upload purging is deliberately disabled, avoiding uncoordinated background
-mutations until maintenance is implemented.
+mutations during maintenance.
+
+If a maintenance transition fails, registry writes remain blocked and an
+administrator must explicitly recover after checking storage safety. The
+database records this block when its fallback write succeeds; if the database
+is unavailable for every write attempt, no durable block marker can be
+guaranteed. In that case the running owner remains blocked, but an unrecorded
+block cannot be recovered automatically after a process restart.
 
 The dedicated Caddy Laravel v0.1.1 module is locally patched **only** to expose an
 application-resource lifecycle hook and idempotent cleanup; see

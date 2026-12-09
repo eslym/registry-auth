@@ -277,13 +277,18 @@ func TestResumableUploadCanContinueAfterProcessInterruption(t *testing.T) {
 	process.stop()
 }
 
-func TestPublicMaintenanceBlockSurvivesProcessRestartUntilPublicRecovery(t *testing.T) {
+func TestPublicFailedMaintenanceRecoverySurvivesProcessRestart(t *testing.T) {
 	process := newRegistryProcess(t)
 	bootstrap := exec.CommandContext(t.Context(), process.binary, "laravel", "admin:bootstrap", "--email=admin@example.test")
 	bootstrap.Env = process.env
 	invitation, err := bootstrap.Output()
 	if err != nil {
 		t.Fatalf("bootstrap administrator: %v", err)
+	}
+	database := openRegistryFixture(t, filepath.Join(process.root, "app.sqlite"))
+	if _, err := database.Pool().ExecContext(t.Context(), `CREATE TRIGGER reject_draining BEFORE UPDATE ON registry_maintenance
+		WHEN NEW.outcome = 'draining' BEGIN SELECT RAISE(ABORT, 'simulated transition failure'); END`); err != nil {
+		t.Fatal(err)
 	}
 
 	process.start()
@@ -315,7 +320,7 @@ func TestPublicMaintenanceBlockSurvivesProcessRestartUntilPublicRecovery(t *test
 		line := scanner.Text()
 		output.WriteString(line)
 		output.WriteByte('\n')
-		if line == "MAINTENANCE_BLOCKED" {
+		if line == "MAINTENANCE_FAILED_VISIBLE" {
 			marker = true
 			break
 		}
@@ -324,9 +329,12 @@ func TestPublicMaintenanceBlockSurvivesProcessRestartUntilPublicRecovery(t *test
 		t.Fatalf("read browser output: %v\n%s%s", err, output.String(), stderr.String())
 	}
 	if !marker {
-		t.Fatalf("browser did not block maintenance: %s%s", output.String(), stderr.String())
+		t.Fatalf("browser did not show the persisted failed transition: %s%s", output.String(), stderr.String())
 	}
 
+	if _, err := database.Pool().ExecContext(t.Context(), "DROP TRIGGER reject_draining"); err != nil {
+		t.Fatal(err)
+	}
 	process.stop()
 	process.start()
 	process.waitHealthy()
