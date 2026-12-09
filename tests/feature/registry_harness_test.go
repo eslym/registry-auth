@@ -246,11 +246,18 @@ func (p *registryProcess) reload() {
 	p.t.Helper()
 	ctx, cancel := context.WithTimeout(p.t.Context(), 15*time.Second)
 	defer cancel()
+	if err := p.reloadContext(ctx); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func (p *registryProcess) reloadContext(ctx context.Context) error {
 	command := exec.CommandContext(ctx, p.binary, "reload", "--config", p.configPath, "--adapter", "caddyfile", "--address", p.admin, "--force")
 	command.Env = p.env
 	if output, err := command.CombinedOutput(); err != nil {
-		p.t.Fatalf("reload: %v\n%s", err, output)
+		return fmt.Errorf("reload: %w\n%s", err, output)
 	}
+	return nil
 }
 
 func assertHTTPStatus(t *testing.T, client *http.Client, target string, want int) {

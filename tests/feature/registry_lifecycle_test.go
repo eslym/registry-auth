@@ -176,58 +176,77 @@ func TestRepeatedCaddyReloadKeepsRegistryHealthyUnderSQLiteContention(t *testing
 	process.start()
 	process.waitHealthy()
 
-	const workers, attempts, reloads = 8, 60, 12
+	const workers, reloads = 8, 12
 	var successes atomic.Int64
 	var failures atomic.Int64
 	var slowest atomic.Int64
-	failureDetails := make(chan string, workers*attempts)
+	var reloadPhase atomic.Int64
+	reloadPhase.Store(-1)
+	startedInReload := make([]atomic.Int64, reloads)
+	completedInReload := make([]atomic.Int64, reloads)
+	startedDuringCall := make([]atomic.Int64, reloads)
+	completedDuringCall := make([]atomic.Int64, reloads)
+	inFlightByReload := make([]atomic.Int64, reloads)
+	var inFlight atomic.Int64
+	var reloadCallActive atomic.Bool
+	activity := make(chan struct{}, 1)
+	failureDetails := make(chan string, 8)
 	start := make(chan struct{})
+	loadContext, cancelLoad := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancelLoad()
 	var requests sync.WaitGroup
 	for range workers {
 		requests.Add(1)
 		go func() {
 			defer requests.Done()
 			<-start
-			for range attempts {
+			for loadContext.Err() == nil {
 				began := time.Now()
 				var lastFailure string
-				for retry := range 4 {
-					request, err := http.NewRequest(http.MethodGet,
-						process.origin+"/api/token?service=registry&scope=repository:reload-load:pull", nil)
-					if err != nil {
-						lastFailure = err.Error()
-						break
+				for range 4 {
+					if loadContext.Err() != nil {
+						return
 					}
-					request.SetBasicAuth("reload-load-pat", "reload-load-secret")
-					response, err := process.client.Do(request)
-					if err != nil {
-						lastFailure = err.Error()
-						if retry < 3 {
-							time.Sleep(25 * time.Millisecond)
-							continue
+					phase := reloadPhase.Load()
+					if phase >= 0 {
+						startedInReload[phase].Add(1)
+						inFlightByReload[phase].Add(1)
+						if reloadCallActive.Load() {
+							startedDuringCall[phase].Add(1)
+						}
+					}
+					inFlight.Add(1)
+					select {
+					case activity <- struct{}{}:
+					default:
+					}
+					err := issueReloadLoadToken(loadContext, process)
+					inFlight.Add(-1)
+					if phase >= 0 {
+						inFlightByReload[phase].Add(-1)
+					}
+					if err == nil {
+						lastFailure = ""
+						successes.Add(1)
+						if phase >= 0 {
+							completedInReload[phase].Add(1)
+							if reloadCallActive.Load() {
+								completedDuringCall[phase].Add(1)
+							}
 						}
 						break
 					}
-					var issued struct {
-						Token string `json:"token"`
+					if loadContext.Err() != nil {
+						return
 					}
-					err = json.NewDecoder(response.Body).Decode(&issued)
-					_ = response.Body.Close()
-					if err == nil && response.StatusCode == http.StatusOK && issued.Token != "" {
-						lastFailure = ""
-						break
-					}
-					lastFailure = fmt.Sprintf("status=%d token=%t decode=%v", response.StatusCode, issued.Token != "", err)
-					if response.StatusCode < 500 || retry == 3 {
-						break
-					}
-					time.Sleep(25 * time.Millisecond)
+					lastFailure = err.Error()
 				}
 				if lastFailure != "" {
 					failures.Add(1)
-					failureDetails <- lastFailure
-				} else {
-					successes.Add(1)
+					select {
+					case failureDetails <- lastFailure:
+					default:
+					}
 				}
 				elapsed := time.Since(began).Nanoseconds()
 				for prior := slowest.Load(); elapsed > prior && !slowest.CompareAndSwap(prior, elapsed); prior = slowest.Load() {
@@ -236,11 +255,40 @@ func TestRepeatedCaddyReloadKeepsRegistryHealthyUnderSQLiteContention(t *testing
 		}()
 	}
 	close(start)
+	defer func() {
+		cancelLoad()
+		requests.Wait()
+	}()
 	fdBefore, rssBefore := processResources(t, process.command.Process.Pid)
 	resourceSamples := make([]string, 0, reloads)
 	var firstSampleFD int
+	reloadSamples := make([]string, 0, reloads)
 	for i := range reloads {
-		process.reload()
+		reloadPhase.Store(int64(i))
+		if err := waitForReloadTraffic(loadContext, &inFlightByReload[i], activity); err != nil {
+			t.Fatalf("issuance traffic did not reach reload %d: %v", i+1, err)
+		}
+		inFlightAtStart := inFlight.Load()
+		if inFlightAtStart == 0 {
+			t.Fatalf("no token issuance was in flight at reload %d boundary", i+1)
+		}
+		completedBefore := completedDuringCall[i].Load()
+		reloadCallActive.Store(true)
+		if err := process.reloadContext(loadContext); err != nil {
+			reloadCallActive.Store(false)
+			reloadPhase.Store(-1)
+			t.Fatalf("reload %d: %v", i+1, err)
+		}
+		inFlightAtReturn := inFlightByReload[i].Load()
+		reloadCallActive.Store(false)
+		reloadPhase.Store(-1)
+		completedInCall := completedDuringCall[i].Load() - completedBefore
+		if startedDuringCall[i].Load() == 0 || (completedInCall == 0 && inFlightAtReturn == 0) {
+			t.Fatalf("reload %d had no measured issuance overlap: started_during_call=%d completed_during_call=%d in_flight_at_return=%d",
+				i+1, startedDuringCall[i].Load(), completedInCall, inFlightAtReturn)
+		}
+		reloadSamples = append(reloadSamples, fmt.Sprintf("reload=%d in_flight_at_start=%d started_during_call=%d completed_during_call=%d in_flight_at_return=%d",
+			i+1, inFlightAtStart, startedDuringCall[i].Load(), completedInCall, inFlightAtReturn))
 		process.waitHealthy()
 		if i%3 == 2 {
 			fds, rss := processResources(t, process.command.Process.Pid)
@@ -250,18 +298,22 @@ func TestRepeatedCaddyReloadKeepsRegistryHealthyUnderSQLiteContention(t *testing
 			resourceSamples = append(resourceSamples, fmt.Sprintf("reload=%d fds=%d rss=%dKiB", i+1, fds, rss))
 		}
 	}
+	cancelLoad()
 	requests.Wait()
 	close(failureDetails)
 	var failuresSeen []string
 	for detail := range failureDetails {
 		failuresSeen = append(failuresSeen, detail)
 	}
-	if got := successes.Load(); got != workers*attempts {
-		t.Fatalf("token issuance lost under reload contention: success=%d failures=%d slowest=%s\n%s",
-			got, failures.Load(), time.Duration(slowest.Load()), failuresSeen)
+	for i := range reloads {
+		if completedInReload[i].Load() == 0 {
+			t.Fatalf("issuance started during reload %d did not complete successfully: successes=%d",
+				i+1, completedInReload[i].Load())
+		}
 	}
 	if failures.Load() != 0 {
-		t.Fatalf("SQLite contention caused %d failed requests; slowest=%s", failures.Load(), time.Duration(slowest.Load()))
+		t.Fatalf("SQLite contention caused %d failed issuances; slowest=%s details=%v",
+			failures.Load(), time.Duration(slowest.Load()), failuresSeen)
 	}
 	fdAfter, rssAfter := processResources(t, process.command.Process.Pid)
 	if fdAfter > firstSampleFD+8 {
@@ -282,8 +334,43 @@ func TestRepeatedCaddyReloadKeepsRegistryHealthyUnderSQLiteContention(t *testing
 	if strings.Contains(logs, "reload-load-secret") {
 		t.Fatal("concurrent operational logs leaked the PAT secret")
 	}
-	t.Logf("SQLite token issuance under %d reloads: requests=%d max_latency=%s failures=%d fds(initial=%d loaded=%d final=%d) rss(initial=%d final=%d) samples=%v owners=1",
-		reloads, successes.Load(), time.Duration(slowest.Load()), failures.Load(), fdBefore, firstSampleFD, fdAfter, rssBefore, rssAfter, resourceSamples)
+	t.Logf("SQLite token issuance across %d reloads: requests=%d max_latency=%s failures=%d fds(initial=%d loaded=%d final=%d) rss(initial=%d final=%d) resources=%v reload_activity=%v owners=1",
+		reloads, successes.Load(), time.Duration(slowest.Load()), failures.Load(), fdBefore, firstSampleFD, fdAfter, rssBefore, rssAfter, resourceSamples, reloadSamples)
+}
+
+func issueReloadLoadToken(ctx context.Context, process *registryProcess) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		process.origin+"/api/token?service=registry&scope=repository:reload-load:pull", nil)
+	if err != nil {
+		return err
+	}
+	request.SetBasicAuth("reload-load-pat", "reload-load-secret")
+	response, err := process.client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	var issued struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&issued); err != nil {
+		return err
+	}
+	if response.StatusCode != http.StatusOK || issued.Token == "" {
+		return fmt.Errorf("status=%d token=%t", response.StatusCode, issued.Token != "")
+	}
+	return nil
+}
+
+func waitForReloadTraffic(ctx context.Context, inFlight *atomic.Int64, activity <-chan struct{}) error {
+	for inFlight.Load() == 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-activity:
+		}
+	}
+	return nil
 }
 
 func processResources(t *testing.T, pid int) (int, int64) {
