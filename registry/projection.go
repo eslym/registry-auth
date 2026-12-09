@@ -3,14 +3,21 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
+	"github.com/distribution/distribution/v3"
 	"github.com/distribution/distribution/v3/manifest/manifestlist"
 	"github.com/distribution/distribution/v3/manifest/schema2"
 	"github.com/distribution/distribution/v3/notifications"
+	storagedriver "github.com/distribution/distribution/v3/registry/storage/driver"
+	"github.com/distribution/reference"
+	godigest "github.com/opencontainers/go-digest"
 	v1 "github.com/opencontainers/image-spec/specs-go/v1"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -18,6 +25,218 @@ import (
 
 	"app/models"
 )
+
+func reconcileProjection(ctx context.Context, namespace interface {
+	Repository(context.Context, reference.Named) (distribution.Repository, error)
+	Repositories(context.Context, []string, string) (int, error)
+}, database *db.DB) error {
+	now := date.Now(ctx)
+	seenRepositories := make(map[string]bool)
+	last := ""
+	for {
+		names := make([]string, 100)
+		n, err := namespace.Repositories(ctx, names, last)
+		var missing storagedriver.PathNotFoundError
+		if err != nil && !errors.As(err, &missing) && err != io.EOF {
+			return fmt.Errorf("enumerate registry repositories: %w", err)
+		}
+		for _, name := range names[:n] {
+			seenRepositories[name] = true
+			if err := reconcileRepository(ctx, namespace, name, now); err != nil {
+				return err
+			}
+			last = name
+		}
+		if err == io.EOF || n == 0 || errors.As(err, &missing) {
+			break
+		}
+	}
+	repositories, err := model.Query[models.RegistryRepository]().Get(database.Context(ctx))
+	if err != nil {
+		return fmt.Errorf("read repository browsing projection: %w", err)
+	}
+	for _, repository := range repositories {
+		if !seenRepositories[repository.Name] && repository.DeletedAt == nil && !repository.ObservedAt.After(now) {
+			if err := markRepositoryDeleted(database.Context(ctx), repository.Name, now); err != nil {
+				return err
+			}
+			if err := markRepositoryContentDeleted(database.Context(ctx), repository.Name, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func reconcileRepository(ctx context.Context, namespace interface {
+	Repository(context.Context, reference.Named) (distribution.Repository, error)
+}, name string, now time.Time) error {
+	repositoryRef, err := reference.WithName(name)
+	if err != nil {
+		return fmt.Errorf("parse registry repository name: %w", err)
+	}
+	repository, err := namespace.Repository(ctx, repositoryRef)
+	if err != nil {
+		return fmt.Errorf("open registry repository %q: %w", name, err)
+	}
+	if err := observeRepository(ctx, name, now); err != nil {
+		return err
+	}
+	manifests, err := repository.Manifests(ctx)
+	if err != nil {
+		return fmt.Errorf("open manifests for %q: %w", name, err)
+	}
+	tagService := repository.Tags(ctx)
+	tags, err := tagService.All(ctx)
+	var unknown distribution.ErrRepositoryUnknown
+	if errors.As(err, &unknown) {
+		tags, err = nil, nil
+	}
+	if err != nil {
+		return fmt.Errorf("list tags for %q: %w", name, err)
+	}
+	liveTags := make(map[string]struct{}, len(tags))
+	for _, tag := range tags {
+		descriptor, err := tagService.Get(ctx, tag)
+		if err != nil {
+			return fmt.Errorf("read tag %q in %q: %w", tag, name, err)
+		}
+		liveTags[tag] = struct{}{}
+		if err := projectTagAssignment(ctx, name, tag, descriptor); err != nil {
+			return err
+		}
+	}
+	liveManifests := make(map[string]bool)
+	enumerator, ok := manifests.(distribution.ManifestEnumerator)
+	if !ok {
+		return fmt.Errorf("manifest service for %q cannot enumerate stored content", name)
+	}
+	if err := enumerator.Enumerate(ctx, func(dgst godigest.Digest) error {
+		manifest, err := manifests.Get(ctx, dgst)
+		if err != nil {
+			return fmt.Errorf("read manifest %s in %q: %w", dgst, name, err)
+		}
+		mediaType, payload, err := manifest.Payload()
+		if err != nil {
+			return fmt.Errorf("read manifest payload %s in %q: %w", dgst, name, err)
+		}
+		liveManifests[dgst.String()] = true
+		if err := observeManifest(ctx, models.RegistryManifest{
+			Repository: name, Digest: dgst.String(), MediaType: mediaType, Size: int64(len(payload)), ObservedAt: now,
+		}); err != nil {
+			return err
+		}
+		var index struct {
+			Manifests []v1.Descriptor `json:"manifests"`
+		}
+		if err := json.Unmarshal(payload, &index); err != nil {
+			return fmt.Errorf("decode manifest relationships %s in %q: %w", dgst, name, err)
+		}
+		if err := reconcileReferences(ctx, name, dgst.String(), index.Manifests, now); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("enumerate manifests for %q: %w", name, err)
+	}
+	existingTags, err := model.Query[models.RegistryTag]().WhereEq("repository", name).Get(ctx)
+	if err != nil {
+		return err
+	}
+	for _, tag := range existingTags {
+		if _, ok := liveTags[tag.Tag]; !ok && tag.DeletedAt == nil && !tag.ObservedAt.After(now) {
+			if err := markTagDeleted(ctx, name, tag.Tag, now); err != nil {
+				return err
+			}
+		}
+	}
+	existingManifests, err := model.Query[models.RegistryManifest]().WhereEq("repository", name).Get(ctx)
+	if err != nil {
+		return err
+	}
+	for _, manifest := range existingManifests {
+		if !liveManifests[manifest.Digest] && manifest.DeletedAt == nil && !manifest.ObservedAt.After(now) {
+			if err := markManifestDeleted(ctx, name, manifest.Digest, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func reconcileReferences(ctx context.Context, repository, parent string, descriptors []v1.Descriptor, now time.Time) error {
+	existing, err := model.Query[models.RegistryManifestReference]().
+		WhereEq("repository", repository).WhereEq("manifest_digest", parent).Get(ctx)
+	if err != nil {
+		return err
+	}
+	for _, descriptor := range descriptors {
+		var osName, architecture, variant string
+		if descriptor.Platform != nil {
+			osName, architecture, variant = descriptor.Platform.OS, descriptor.Platform.Architecture, descriptor.Platform.Variant
+		}
+		next := models.RegistryManifestReference{
+			Repository: repository, ManifestDigest: parent, ChildDigest: descriptor.Digest.String(),
+			MediaType: descriptor.MediaType, Size: descriptor.Size, OS: osName, Architecture: architecture,
+			Variant: variant, ObservedAt: now,
+		}
+		if err := observeReference(ctx, next); err != nil {
+			return err
+		}
+	}
+	for _, row := range existing {
+		found := slices.ContainsFunc(descriptors, func(descriptor v1.Descriptor) bool {
+			return descriptor.Digest.String() == row.ChildDigest
+		})
+		if !found && !row.ObservedAt.After(now) {
+			if err := model.Delete(ctx, &row); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func markRepositoryContentDeleted(ctx context.Context, repository string, now time.Time) error {
+	tags, err := model.Query[models.RegistryTag]().WhereEq("repository", repository).Get(ctx)
+	if err != nil {
+		return err
+	}
+	for _, tag := range tags {
+		if tag.DeletedAt == nil && !tag.ObservedAt.After(now) {
+			tag.DeletedAt = &now
+			if err := model.Save(ctx, &tag); err != nil {
+				return err
+			}
+		}
+	}
+	manifests, err := model.Query[models.RegistryManifest]().WhereEq("repository", repository).Get(ctx)
+	if err != nil {
+		return err
+	}
+	for _, manifest := range manifests {
+		if manifest.DeletedAt == nil && !manifest.ObservedAt.After(now) {
+			manifest.DeletedAt = &now
+			if err := model.Save(ctx, &manifest); err != nil {
+				return err
+			}
+		}
+		if manifest.ObservedAt.After(now) {
+			continue
+		}
+		references, err := model.Query[models.RegistryManifestReference]().
+			WhereEq("repository", repository).WhereEq("manifest_digest", manifest.Digest).Get(ctx)
+		if err != nil {
+			return err
+		}
+		for _, reference := range references {
+			if err := model.Delete(ctx, &reference); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 
 func receiveEvents(database *db.DB) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +255,8 @@ func receiveEvents(database *db.DB) http.Handler {
 				return
 			}
 			if err := projectEvent(ctx, event); err != nil {
-				slog.ErrorContext(r.Context(), "registry browsing projection failed", "action", event.Action, "repository", event.Target.Repository, "error", err)
+				recordProjectionFailure(database)
+				slog.ErrorContext(r.Context(), "registry browsing projection failed", "action", event.Action, "repository", event.Target.Repository, "status", "failed")
 				http.Error(w, "projection unavailable", http.StatusInternalServerError)
 				return
 			}
@@ -264,6 +484,16 @@ func markManifestDeleted(ctx context.Context, repository, digest string, now tim
 	row.DeletedAt = &now
 	if err := model.Save(ctx, &row); err != nil {
 		return err
+	}
+	references, err := model.Query[models.RegistryManifestReference]().
+		WhereEq("repository", repository).WhereEq("manifest_digest", digest).Get(ctx)
+	if err != nil {
+		return fmt.Errorf("find relationships for deleted registry manifest projection: %w", err)
+	}
+	for _, reference := range references {
+		if err := model.Delete(ctx, &reference); err != nil {
+			return err
+		}
 	}
 	tags, err := model.Query[models.RegistryTag]().WhereEq("repository", repository).WhereEq("digest", digest).Get(ctx)
 	if err != nil {

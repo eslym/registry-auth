@@ -47,7 +47,8 @@ func (s *projectionTagService) Tag(ctx context.Context, tag string, descriptor v
 		return err
 	}
 	if err := projectTagAssignment(s.database.Context(ctx), s.repository, tag, descriptor); err != nil {
-		slog.ErrorContext(ctx, "registry tag projection failed", "repository", s.repository, "error", err)
+		recordProjectionFailure(s.database)
+		slog.ErrorContext(ctx, "registry tag projection failed", "repository", s.repository, "status", "failed")
 	}
 	return nil
 }
@@ -57,7 +58,8 @@ func (s *projectionTagService) Untag(ctx context.Context, tag string) error {
 		return err
 	}
 	if err := projectTagDeletion(s.database.Context(ctx), s.repository, tag); err != nil {
-		slog.ErrorContext(ctx, "registry tag deletion projection failed", "repository", s.repository, "error", err)
+		recordProjectionFailure(s.database)
+		slog.ErrorContext(ctx, "registry tag deletion projection failed", "repository", s.repository, "status", "failed")
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,9 +17,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/distribution/distribution/v3"
 	"github.com/distribution/distribution/v3/configuration"
 	"github.com/distribution/distribution/v3/registry/auth"
 	"github.com/distribution/distribution/v3/registry/handlers"
+	diststorage "github.com/distribution/distribution/v3/registry/storage"
+	"github.com/distribution/distribution/v3/registry/storage/driver/factory"
 	_ "github.com/distribution/distribution/v3/registry/storage/driver/filesystem"
 	_ "github.com/distribution/distribution/v3/registry/storage/driver/s3-aws"
 	"go.laravel.com/db"
@@ -113,14 +117,20 @@ func ValidatePublicOrigin(origin string) error {
 }
 
 type Handler struct {
-	app           *handlers.App
-	tokenDB       *db.DB
-	tokenLifetime time.Duration
-	requests      sync.RWMutex
-	closed        bool
-	cancel        context.CancelFunc
-	eventServer   *http.Server
-	eventListener net.Listener
+	app             *handlers.App
+	tokenDB         *db.DB
+	tokenLifetime   time.Duration
+	requests        sync.RWMutex
+	closed          bool
+	cancel          context.CancelFunc
+	eventServer     *http.Server
+	eventListener   net.Listener
+	namespace       distribution.Namespace
+	storageCloser   io.Closer
+	reconcileMu     sync.Mutex
+	statusMu        sync.RWMutex
+	reconcileStatus string
+	reconcileDone   chan struct{}
 }
 
 var owner struct {
@@ -129,6 +139,8 @@ var owner struct {
 	config  Config
 	leases  int
 }
+
+var projectionHandlers sync.Map
 
 // Acquire shares one owner across overlapping Caddy generations. Configuration
 // changes require a restart, not competing owners for the same namespace.
@@ -194,6 +206,12 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 		}
 		if err != nil {
 			cancel()
+			if handler != nil {
+				_ = handler.app.Shutdown()
+				if handler.storageCloser != nil {
+					_ = handler.storageCloser.Close()
+				}
+			}
 			_ = pool.Close()
 		}
 	}()
@@ -274,7 +292,84 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 		Options: configuration.Parameters{"database": pool},
 	}}
 	app := handlers.NewApp(appCtx, config)
-	return &Handler{app: app, tokenDB: pool, tokenLifetime: c.TokenLifetime, cancel: cancel, eventServer: eventServer, eventListener: eventListener}, nil
+	driverParams := make(map[string]any)
+	for key, value := range config.Storage.Parameters() {
+		driverParams[fmt.Sprint(key)] = value
+	}
+	storageDriver, err := factory.Create(appCtx, config.Storage.Type(), driverParams)
+	if err != nil {
+		return nil, fmt.Errorf("initialize registry reconciliation storage: %w", err)
+	}
+	namespace, err := diststorage.NewRegistry(appCtx, storageDriver)
+	if err != nil {
+		if closer, ok := storageDriver.(io.Closer); ok {
+			_ = closer.Close()
+		}
+		return nil, fmt.Errorf("initialize registry reconciliation namespace: %w", err)
+	}
+	handler = &Handler{
+		app: app, tokenDB: pool, tokenLifetime: c.TokenLifetime, cancel: cancel,
+		eventServer: eventServer, eventListener: eventListener, namespace: namespace,
+		reconcileDone: make(chan struct{}),
+	}
+	if closer, ok := storageDriver.(io.Closer); ok {
+		handler.storageCloser = closer
+	}
+	_ = handler.reconcile(ctx)
+	go func() {
+		defer close(handler.reconcileDone)
+		handler.reconcilePeriodically(appCtx)
+	}()
+	projectionHandlers.Store(pool, handler)
+	return handler, nil
+}
+
+func (h *Handler) reconcile(ctx context.Context) error {
+	h.reconcileMu.Lock()
+	defer h.reconcileMu.Unlock()
+	if err := reconcileProjection(h.tokenDB.Context(ctx), h.namespace, h.tokenDB); err != nil {
+		h.setReconciliationStatus("failed")
+		slog.ErrorContext(ctx, "registry browsing reconciliation failed", "status", "failed")
+		return err
+	}
+	h.setReconciliationStatus("ok")
+	slog.InfoContext(ctx, "registry browsing reconciliation completed", "status", "ok")
+	return nil
+}
+
+func (h *Handler) ReconciliationStatus() string {
+	h.statusMu.RLock()
+	defer h.statusMu.RUnlock()
+	if h.reconcileStatus == "" {
+		return "pending"
+	}
+	return h.reconcileStatus
+}
+
+func (h *Handler) setReconciliationStatus(status string) {
+	h.statusMu.Lock()
+	defer h.statusMu.Unlock()
+	h.reconcileStatus = status
+}
+
+func recordProjectionFailure(database *db.DB) {
+	if value, ok := projectionHandlers.Load(database); ok {
+		handler := value.(*Handler)
+		handler.setReconciliationStatus("failed")
+	}
+}
+
+func (h *Handler) reconcilePeriodically(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			_ = h.reconcile(ctx)
+		}
+	}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +400,13 @@ func (h *Handler) close() error {
 		return nil
 	}
 	h.closed = true
-	defer h.cancel()
+	h.cancel()
+	<-h.reconcileDone
+	projectionHandlers.Delete(h.tokenDB)
 	serverErr := h.eventServer.Shutdown(context.Background())
-	return errors.Join(h.app.Shutdown(), serverErr, h.tokenDB.Close())
+	var storageErr error
+	if h.storageCloser != nil {
+		storageErr = h.storageCloser.Close()
+	}
+	return errors.Join(h.app.Shutdown(), serverErr, storageErr, h.tokenDB.Close())
 }

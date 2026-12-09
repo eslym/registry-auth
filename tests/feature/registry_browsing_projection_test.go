@@ -20,6 +20,7 @@ import (
 	"go.laravel.com/schema"
 
 	"app/models"
+	"app/services"
 )
 
 func TestRegistryPushesProjectDigestTagsAndPlatformRelationships(t *testing.T) {
@@ -157,7 +158,28 @@ func TestRegistryPushesProjectDigestTagsAndPlatformRelationships(t *testing.T) {
 	if err != nil || manifest.AuthoredAt != nil || manifest.ObservedAt.IsZero() {
 		t.Fatalf("digest-only manifest did not retain observation separately from authored time: manifest=%+v err=%v", manifest, err)
 	}
-
+	if err := model.Delete(database.Context(t.Context()), &firstTag); err != nil {
+		t.Fatal(err)
+	}
+	references, err := model.Query[models.RegistryManifestReference]().
+		WhereEq("repository", "browse-fixture").WhereEq("manifest_digest", digestOnlyDigest).Get(database.Context(t.Context()))
+	if err != nil || len(references) != 2 {
+		t.Fatalf("read digest-only relationships before restart: references=%+v err=%v", references, err)
+	}
+	if err := model.Delete(database.Context(t.Context()), &references[0]); err != nil {
+		t.Fatal(err)
+	}
+	p.restartRegistry(t)
+	repairedTag, err := model.Query[models.RegistryTag]().
+		WhereEq("repository", "browse-fixture").WhereEq("tag", "stable").First(database.Context(t.Context()))
+	if err != nil || repairedTag.Digest != replacementDigest {
+		t.Fatalf("startup reconciliation did not restore tag projection: tag=%+v err=%v", repairedTag, err)
+	}
+	repairedReferences, err := model.Query[models.RegistryManifestReference]().
+		WhereEq("repository", "browse-fixture").WhereEq("manifest_digest", digestOnlyDigest).Get(database.Context(t.Context()))
+	if err != nil || len(repairedReferences) != 2 {
+		t.Fatalf("startup reconciliation did not restore manifest relationships: references=%+v err=%v", repairedReferences, err)
+	}
 	page := p.clock.ActingAs(&user).Get("/repositories/browse-fixture")
 	page.AssertOK().AssertInertia("Repositories/Show").
 		AssertProp("repository.name", "browse-fixture").
@@ -172,6 +194,90 @@ func TestRegistryPushesProjectDigestTagsAndPlatformRelationships(t *testing.T) {
 	response.Body.Close()
 	response = push(http.MethodGet, "/v2/browse-fixture/manifests/"+replacementDigest, "", nil, http.StatusOK)
 	response.Body.Close()
+	if err := schema.Create(p.clock.Context(), "registry_tags", func(table *schema.Blueprint) {
+		table.ID()
+		table.String("repository")
+		table.String("tag")
+		table.String("digest")
+		table.Timestamp("observed_at")
+		table.Timestamp("deleted_at").Nullable()
+		table.Timestamps()
+		table.Unique("repository", "tag")
+		table.Index("repository", "deleted_at")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.restartRegistry(t)
+	recoveredTag, err := model.Query[models.RegistryTag]().
+		WhereEq("repository", "browse-fixture").WhereEq("tag", "projection-failure").First(database.Context(t.Context()))
+	if err != nil || recoveredTag.Digest != replacementDigest {
+		t.Fatalf("startup reconciliation did not repair a failed callback projection: tag=%+v err=%v", recoveredTag, err)
+	}
+}
+
+func TestRegistryRestartRepairsProjectionAfterSQLFailure(t *testing.T) {
+	p := newHTTPSApplication(t)
+	seedPATFixture(t, p.databasePath, "reconcile-pat", "reconcile-secret", "reconcile-user",
+		"repository:public/app:pull,push", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	database := openRegistryFixture(t, p.databasePath)
+	user, err := model.Query[models.User]().WhereEq("email", "reconcile-user").First(database.Context(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := models.UserAuthorizationRule{UserID: user.ID, Position: 10, Expression: "true", Actions: `["pull","push"]`}
+	if err := model.Create(database.Context(t.Context()), &rule); err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodGet,
+		p.origin+"/api/token?service=registry&scope=repository:public/app:pull,push", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.SetBasicAuth("reconcile-pat", "reconcile-secret")
+	response, err := p.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var issued struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&issued); err != nil {
+		response.Body.Close()
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || issued.Token == "" {
+		t.Fatalf("issue registry bearer: status=%d token present=%t", response.StatusCode, issued.Token != "")
+	}
+	if err := schema.Drop(p.clock.Context(), "registry_tags"); err != nil {
+		t.Fatal(err)
+	}
+	pushOCIManifest(t, p, issued.Token)
+	if status := services.From(p.clock.Context()).Registry.ReconciliationStatus(); status != "failed" {
+		t.Fatalf("SQL callback failure status was %q, want failed", status)
+	}
+	if err := schema.Create(p.clock.Context(), "registry_tags", func(table *schema.Blueprint) {
+		table.ID()
+		table.String("repository")
+		table.String("tag")
+		table.String("digest")
+		table.Timestamp("observed_at")
+		table.Timestamp("deleted_at").Nullable()
+		table.Timestamps()
+		table.Unique("repository", "tag")
+		table.Index("repository", "deleted_at")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.restartRegistry(t)
+	if status := services.From(p.clock.Context()).Registry.ReconciliationStatus(); status != "ok" {
+		t.Fatalf("recovered reconciliation status was %q, want ok", status)
+	}
+	tag, err := model.Query[models.RegistryTag]().
+		WhereEq("repository", "public/app").WhereEq("tag", "latest").First(database.Context(t.Context()))
+	if err != nil || tag.Digest == "" {
+		t.Fatalf("restart did not reconcile the stored manifest tag: tag=%+v err=%v", tag, err)
+	}
 }
 
 func runRepositoryBrowser(t *testing.T, p *httpsApplication, oldDigest, replacementDigest, digestOnly string) {
