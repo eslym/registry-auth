@@ -1,0 +1,202 @@
+package feature_test
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"testing"
+	"time"
+
+	"go.laravel.com/model"
+	"go.laravel.com/schema"
+
+	"app/models"
+)
+
+func TestRegistryPushesProjectDigestTagsAndPlatformRelationships(t *testing.T) {
+	p := newHTTPSApplication(t)
+	seedPATFixture(t, p.databasePath, "browse-pat", "browse-secret", "browse-user",
+		"repository:browse-fixture:pull,push", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	database := openRegistryFixture(t, p.databasePath)
+	user, err := model.Query[models.User]().WhereEq("email", "browse-user").First(database.Context(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogRule := models.UserAuthorizationRule{
+		UserID: user.ID, Position: 2, Expression: `resource_type == "registry" && resource_name == "catalog"`,
+		Actions: `["*"]`,
+	}
+	if err := model.Create(database.Context(t.Context()), &catalogRule); err != nil {
+		t.Fatal(err)
+	}
+	token := issueBrowseBearer(t, p, "browse-pat", "browse-secret")
+	push := func(method, path, mediaType string, body []byte, want int) *http.Response {
+		t.Helper()
+		request, err := http.NewRequest(method, p.origin+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		if mediaType != "" {
+			request.Header.Set("Content-Type", mediaType)
+		}
+		response, err := p.http.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if response.StatusCode != want {
+			data, _ := io.ReadAll(response.Body)
+			response.Body.Close()
+			t.Fatalf("%s %s: status=%d want=%d body=%s", method, path, response.StatusCode, want, data)
+		}
+		return response
+	}
+	uploadBlob := func(payload []byte) (string, int64) {
+		t.Helper()
+		digest := "sha256:" + digestHex(payload)
+		response := push(http.MethodPost, "/v2/browse-fixture/blobs/uploads/", "", nil, http.StatusAccepted)
+		location := response.Header.Get("Location")
+		response.Body.Close()
+		parsed, err := url.Parse(location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := parsed.Query()
+		query.Set("digest", digest)
+		parsed.RawQuery = query.Encode()
+		response = push(http.MethodPut, parsed.RequestURI(), "application/octet-stream", payload, http.StatusCreated)
+		response.Body.Close()
+		return digest, int64(len(payload))
+	}
+	child := func(architecture string) (string, int64) {
+		t.Helper()
+		configBytes, err := json.Marshal(map[string]string{"architecture": architecture, "os": "linux"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		configDigest, configSize := uploadBlob(configBytes)
+		payload, err := json.Marshal(map[string]any{
+			"schemaVersion": 2,
+			"mediaType":     "application/vnd.oci.image.manifest.v1+json",
+			"config": map[string]any{
+				"mediaType": "application/vnd.oci.image.config.v1+json",
+				"digest":    configDigest,
+				"size":      configSize,
+			},
+			"layers": []any{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := "sha256:" + digestHex(payload)
+		response := push(http.MethodPut, "/v2/browse-fixture/manifests/"+digest, "application/vnd.oci.image.manifest.v1+json", payload, http.StatusCreated)
+		response.Body.Close()
+		return digest, int64(len(payload))
+	}
+	amd64, amd64Size := child("amd64")
+	arm64, arm64Size := child("arm64")
+	indexPayload := func(children ...map[string]any) []byte {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{
+			"schemaVersion": 2,
+			"mediaType":     "application/vnd.oci.image.index.v1+json",
+			"manifests":     children,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return payload
+	}
+	descriptor := func(digest, architecture string, size int64) map[string]any {
+		return map[string]any{
+			"mediaType": "application/vnd.oci.image.manifest.v1+json",
+			"digest":    digest,
+			"size":      size,
+			"platform":  map[string]string{"os": "linux", "architecture": architecture},
+		}
+	}
+	firstIndex := indexPayload(descriptor(amd64, "amd64", amd64Size))
+	firstDigest := "sha256:" + digestHex(firstIndex)
+	response := push(http.MethodPut, "/v2/browse-fixture/manifests/stable", "application/vnd.oci.image.index.v1+json", firstIndex, http.StatusCreated)
+	response.Body.Close()
+	replacement := indexPayload(descriptor(arm64, "arm64", arm64Size))
+	replacementDigest := "sha256:" + digestHex(replacement)
+	response = push(http.MethodPut, "/v2/browse-fixture/manifests/stable", "application/vnd.oci.image.index.v1+json", replacement, http.StatusCreated)
+	response.Body.Close()
+	digestOnly := indexPayload(descriptor(amd64, "amd64", amd64Size), descriptor(arm64, "arm64", arm64Size))
+	digestOnlyDigest := "sha256:" + digestHex(digestOnly)
+	response = push(http.MethodPut, "/v2/browse-fixture/manifests/"+digestOnlyDigest, "application/vnd.oci.image.index.v1+json", digestOnly, http.StatusCreated)
+	response.Body.Close()
+
+	if !eventually(t, 5*time.Second, 20*time.Millisecond, func() bool {
+		tag, err := model.Query[models.RegistryTag]().WhereEq("repository", "browse-fixture").WhereEq("tag", "stable").First(database.Context(t.Context()))
+		if err != nil || tag.Digest != replacementDigest {
+			return false
+		}
+		count, err := model.Query[models.RegistryManifestReference]().
+			WhereEq("repository", "browse-fixture").WhereEq("manifest_digest", digestOnlyDigest).Count(database.Context(t.Context()))
+		return err == nil && count == 2
+	}) {
+		t.Fatal("successful registry pushes were not reflected in the browsing projection")
+	}
+	firstTag := models.RegistryTag{}
+	firstTag, err = model.Query[models.RegistryTag]().WhereEq("repository", "browse-fixture").WhereEq("tag", "stable").First(database.Context(t.Context()))
+	if err != nil || firstTag.Digest != replacementDigest || firstTag.Digest == firstDigest {
+		t.Fatalf("tag replacement was not reflected: tag=%+v err=%v", firstTag, err)
+	}
+	manifest, err := model.Query[models.RegistryManifest]().WhereEq("repository", "browse-fixture").WhereEq("digest", digestOnlyDigest).First(database.Context(t.Context()))
+	if err != nil || manifest.AuthoredAt != nil || manifest.ObservedAt.IsZero() {
+		t.Fatalf("digest-only manifest did not retain observation separately from authored time: manifest=%+v err=%v", manifest, err)
+	}
+
+	page := p.clock.ActingAs(&user).Get("/repositories/browse-fixture")
+	page.AssertOK().AssertInertia("Repositories/Show").
+		AssertProp("repository.name", "browse-fixture").
+		AssertProp("tags.0.digest", replacementDigest)
+	page.AssertSee("linux/amd64").AssertSee("linux/arm64")
+
+	if err := schema.Drop(p.clock.Context(), "registry_tags"); err != nil {
+		t.Fatal(err)
+	}
+	response = push(http.MethodPut, "/v2/browse-fixture/manifests/projection-failure", "application/vnd.oci.image.index.v1+json", replacement, http.StatusCreated)
+	response.Body.Close()
+	response = push(http.MethodGet, "/v2/browse-fixture/manifests/"+replacementDigest, "", nil, http.StatusOK)
+	response.Body.Close()
+}
+
+func issueBrowseBearer(t *testing.T, p *httpsApplication, id, secret string) string {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodGet, p.origin+"/api/token?service=registry&scope=repository:browse-fixture:pull,push", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.SetBasicAuth(id, secret)
+	response, err := p.http.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("issue registry bearer: status=%d body=%s", response.StatusCode, body)
+	}
+	var token struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&token); err != nil {
+		t.Fatal(err)
+	}
+	if token.Token == "" {
+		t.Fatal("token endpoint returned no bearer")
+	}
+	return token.Token
+}
+
+func digestHex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}

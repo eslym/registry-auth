@@ -102,6 +102,24 @@ func EvaluateAccount(userRules []AuthorizationRule, groups []GroupPolicy, contex
 	return evaluate(rules, context, MaxAccountRules)
 }
 
+func AccountAllows(ctx context.Context, user *models.User, resource Resource, action string) (bool, error) {
+	userRules, groups, names, err := AccountAuthorizationPolicy(ctx, user.ID)
+	if err != nil {
+		return false, fmt.Errorf("load account authorization policy: %w", err)
+	}
+	result, err := EvaluateAccount(userRules, groups, AuthorizationContext{
+		Principal: Principal{
+			ID: fmt.Sprint(user.ID), Name: user.Name, Email: user.Email, Groups: names,
+		},
+		Resource:   resource,
+		Credential: Credential{Kind: "web"},
+	})
+	if err != nil {
+		return false, err
+	}
+	return result.Matched && containsAction(result.Actions, action), nil
+}
+
 func Evaluate(rules []AuthorizationRule, context AuthorizationContext) (AuthorizationResult, error) {
 	return evaluate(rules, context, MaxRules)
 }
@@ -210,7 +228,7 @@ func validateActions(actions []string) error {
 		return fmt.Errorf("authorization actions must be explicit")
 	}
 	for _, action := range actions {
-		if action != "pull" && action != "push" && action != "delete" {
+		if action != "pull" && action != "push" && action != "delete" && action != "*" {
 			return fmt.Errorf("unsupported authorization action")
 		}
 	}

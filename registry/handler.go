@@ -2,6 +2,8 @@ package registry
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -117,6 +119,8 @@ type Handler struct {
 	requests      sync.RWMutex
 	closed        bool
 	cancel        context.CancelFunc
+	eventServer   *http.Server
+	eventListener net.Listener
 }
 
 var owner struct {
@@ -203,6 +207,35 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 	if _, err := model.Query[models.RegistryPersonalAccessToken]().Count(registryContext); err != nil {
 		return nil, fmt.Errorf("registry PAT schema unavailable; run migrations before serving: %w", err)
 	}
+	eventListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("start registry projection receiver: %w", err)
+	}
+	eventToken := make([]byte, 32)
+	if _, err := rand.Read(eventToken); err != nil {
+		_ = eventListener.Close()
+		return nil, fmt.Errorf("secure registry projection receiver: %w", err)
+	}
+	eventServer := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/"+hex.EncodeToString(eventToken) || r.Method != http.MethodPost {
+				http.NotFound(w, r)
+				return
+			}
+			receiveEvents(pool).ServeHTTP(w, r)
+		}),
+		ReadHeaderTimeout: 2 * time.Second,
+	}
+	go func() {
+		if err := eventServer.Serve(eventListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("registry projection receiver stopped", "error", err)
+		}
+	}()
+	defer func() {
+		if err != nil {
+			_ = eventServer.Close()
+		}
+	}()
 	realm := c.ExternalURL + "/api/token"
 	config := &configuration.Configuration{}
 	config.Version = "0.1"
@@ -224,11 +257,24 @@ func newHandler(ctx context.Context, c Config) (handler *Handler, err error) {
 	}
 	config.HTTP.Secret = c.HTTPSecret
 	config.HTTP.Host = c.ExternalURL
+	config.Notifications.EventConfig.IncludeReferences = true
+	config.Notifications.Endpoints = []configuration.Endpoint{{
+		Name:      "application-projection",
+		URL:       "http://" + eventListener.Addr().String() + "/" + hex.EncodeToString(eventToken),
+		Timeout:   2 * time.Second,
+		Threshold: 3,
+		Backoff:   time.Second,
+	}}
 	config.Auth = configuration.Auth{"opaque": configuration.Parameters{
 		"controller": &opaqueController{db: pool, realm: realm, service: TokenService},
 	}}
+	config.Middleware = make(map[string][]configuration.Middleware)
+	config.Middleware["repository"] = []configuration.Middleware{{
+		Name:    "application_projection",
+		Options: configuration.Parameters{"database": pool},
+	}}
 	app := handlers.NewApp(appCtx, config)
-	return &Handler{app: app, tokenDB: pool, tokenLifetime: c.TokenLifetime, cancel: cancel}, nil
+	return &Handler{app: app, tokenDB: pool, tokenLifetime: c.TokenLifetime, cancel: cancel, eventServer: eventServer, eventListener: eventListener}, nil
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -260,5 +306,6 @@ func (h *Handler) close() error {
 	}
 	h.closed = true
 	defer h.cancel()
-	return errors.Join(h.app.Shutdown(), h.tokenDB.Close())
+	serverErr := h.eventServer.Shutdown(context.Background())
+	return errors.Join(h.app.Shutdown(), serverErr, h.tokenDB.Close())
 }

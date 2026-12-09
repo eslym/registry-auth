@@ -15,6 +15,7 @@ import (
 	"app/handlers/dashboard"
 	"app/handlers/groups"
 	"app/handlers/personalaccesstokens"
+	"app/handlers/repositories"
 	"app/handlers/users"
 	"app/handlers/welcome"
 	appmiddleware "app/middleware"
@@ -32,6 +33,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 	})
 	route.Middleware(appmiddleware.BrowserAuthHeaders{}, auth.Authenticate{}).Group(func(route *routing.Router) {
 		route.Get("/dashboard", dashboard.Show).Name("dashboard")
+		route.Get("/repositories", repositories.Index)
+		route.Get("/repositories/{repository...}", repositories.Show)
 		route.Get("/profile/password", authhandlers.ShowPasswordChange)
 		route.Get("/audit", audit.Index)
 		route.Get("/anonymous-policy", anonymouspolicy.Edit)
