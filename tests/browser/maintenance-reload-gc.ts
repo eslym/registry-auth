@@ -68,7 +68,8 @@ try {
     }
     if (!draining) {
         const result = await gcResponsePromise;
-        assert.fail(`GC did not enter draining; status=${result.status()} body=${await result.text()}; state=${lastState}`);
+        assert.fail(`GC did not enter draining; status=${result.status()} body=${await result.text()}; \
+state=${lastState}`);
     }
     console.log('GC_DRAINING');
 
