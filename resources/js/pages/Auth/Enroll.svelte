@@ -30,14 +30,14 @@
         try {
             await opaque.ready;
             const start = opaque.client.startRegistration({ password });
-            const response = await send('/enrollment-requests', { invitation, value: start.registrationRequest });
+            const response = await send('/enroll/begin', { invitation, value: start.registrationRequest });
             const finish = opaque.client.finishRegistration({
                 password,
                 clientRegistrationState: start.clientRegistrationState,
                 registrationResponse: response.value,
                 keyStretching,
             });
-            await send('/enroll', { invitation, value: finish.registrationRecord }, false);
+            await send('/enroll/finish', { invitation, value: finish.registrationRecord }, false);
             history.replaceState(null, '', location.pathname);
             success = 'Your account is ready. Sign in to continue.';
             setTimeout(() => location.assign('/login'), 900);

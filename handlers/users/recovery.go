@@ -38,5 +38,5 @@ func Recover(r *web.Request) *web.Response {
 	url := strings.TrimRight(services.From(r).RegistryConfig.ExternalURL, "/") + "/enroll#" + token
 	r.Session().Flash("recovery_invitation_url", url)
 	inertia.Flash(r, "notification", "Recovery invitation issued. Copy it before leaving this page.")
-	return web.Redirect("/users")
+	return web.Redirect("/admin/users")
 }

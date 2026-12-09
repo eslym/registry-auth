@@ -40,23 +40,23 @@
     }
 
     function issueInvitation() {
-        invitationForm.post(`/users/${user.id}/invitations`);
+        invitationForm.post(`/admin/users/${user.id}/invitations`);
     }
 
     function issueRecoveryInvitation() {
-        recoveryInvitationForm.post(`/users/${user.id}/recovery-invitations`);
+        recoveryInvitationForm.post(`/admin/users/${user.id}/recovery-invitations`);
     }
 
     function deleteUser() {
         if (confirm(`Delete ${user.name}? This action cannot be undone.`)) {
-            deletionForm.delete(`/users/${user.id}`);
+            deletionForm.delete(`/admin/users/${user.id}`);
         }
     }
 </script>
 
 <tr class="align-top">
     <td class="px-4 py-4">
-        <form class="space-y-2" onsubmit={(event) => { event.preventDefault(); editForm.put(`/users/${user.id}`); }}>
+        <form class="space-y-2" onsubmit={(event) => { event.preventDefault(); editForm.put(`/admin/users/${user.id}`); }}>
             <label class="sr-only" for={`name-${user.id}`}>Name</label>
             <input id={`name-${user.id}`} bind:value={editForm.name} name="name" required class="w-full rounded border border-slate-300 px-2 py-1.5 font-medium" />
             {#if editForm.errors.name}<p class="text-xs text-red-700">{editForm.errors.name}</p>{/if}
@@ -74,7 +74,7 @@
         <span class="mt-2 inline-block rounded-full px-2 py-1 text-xs font-medium {user.disabled ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-800'}">{user.disabled ? 'Disabled' : 'Enabled'}</span>
     </td>
     <td class="space-y-2 px-4 py-4">
-        <Link href={`/users/${user.id}/authorization-rules`} class="block rounded border border-blue-300 px-3 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50">Authorization rules</Link>
+        <Link href={`/admin/users/${user.id}/rules`} class="block rounded border border-blue-300 px-3 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-50">Authorization rules</Link>
         {#if user.enrolled}
             <span class="block text-xs font-medium text-emerald-700">Enrolled</span>
             <button type="button" onclick={issueRecoveryInvitation} disabled={recoveryInvitationForm.processing} class="block rounded border border-amber-300 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-50">{recoveryInvitationForm.processing ? 'Issuing…' : 'Issue recovery invitation'}</button>

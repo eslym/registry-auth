@@ -12,7 +12,7 @@ const origin = process.env.TEST_ORIGIN!;
 const authResponses: string[] = [];
 const opaqueSecrets: string[] = [];
 const isOpaqueRequest = (url: string) =>
-    /\/(enrollment-requests|enroll|login-requests|login|password-change-requests|password-change-registration-requests|password-change)$/.test(
+    /\/(enroll\/begin|enroll\/finish|login\/begin|login\/finish|login|profile\/password\/confirm\/begin|profile\/password\/confirm\/finish|profile\/password\/begin|profile\/password\/registration\/begin|profile\/password\/finish)$/.test(
         new URL(url).pathname,
     );
 page.on('pageerror', (error) => console.error(`PAGE_ERROR: ${error.stack}`));
@@ -29,9 +29,8 @@ page.on('request', (request) => {
 });
 page.on('response', (response) => {
     if (
-        /\/(enrollment-requests|enroll|password-change-requests|password-change-registration-requests)$/.test(
-            new URL(response.url()).pathname,
-        )
+        /\/(enroll\/begin|enroll\/finish)$/.test(new URL(response.url()).pathname) ||
+        new URL(response.url()).pathname.startsWith('/profile/password/')
     ) {
         authResponses.push(`${new URL(response.url()).pathname}:${response.status()}`);
         void response
@@ -118,7 +117,7 @@ try {
     await anonymousRule.getByLabel('Pull repository content').check();
     await page.getByLabel('Resource name').fill('public/browser');
     const publicPreview = page.waitForResponse(
-        (response) => new URL(response.url()).pathname === '/anonymous-policy/preview',
+        (response) => new URL(response.url()).pathname === '/admin/anonymous-access/preview',
     );
     await page.getByRole('button', { name: 'Run preview' }).click();
     assert.equal((await publicPreview).status(), 200, 'anonymous public repository preview runs');
@@ -130,7 +129,8 @@ try {
     assert.match(await page.getByRole('status').innerText(), /none \(deny\)/);
     await page.getByLabel('Allow anonymous catalog access').check();
     const anonymousPolicySaved = page.waitForResponse(
-        (response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === '/anonymous-policy',
+        (response) =>
+            response.request().method() === 'PUT' && new URL(response.url()).pathname === '/admin/anonymous-access',
     );
     await page.getByRole('button', { name: 'Save policy' }).click();
     assert.ok((await anonymousPolicySaved).status() < 400, 'anonymous rules and separate catalog permission save');
@@ -145,7 +145,7 @@ try {
         await resume;
     }
 
-    const usersPage = await page.goto(`${origin}/users`);
+    const usersPage = await page.goto(`${origin}/admin/users`);
     if (usersPage?.status() !== 200) {
         throw new Error(`users page returned ${usersPage?.status()}: ${await page.locator('body').innerText()}`);
     }
@@ -155,7 +155,8 @@ try {
     const adminRow = page.locator('tbody tr').first();
     await adminRow.getByLabel('Disable Administrator').check();
     const safeguardResponse = page.waitForResponse(
-        (response) => response.request().method() === 'PUT' && new URL(response.url()).pathname.startsWith('/users/'),
+        (response) =>
+            response.request().method() === 'PUT' && new URL(response.url()).pathname.startsWith('/admin/users/'),
     );
     await adminRow.getByRole('button', { name: 'Save changes' }).click();
     await safeguardResponse;
@@ -228,7 +229,7 @@ try {
         'account middle-line editing preserves text and caret position',
     );
     const previewResponse = page.waitForResponse((response) =>
-        new URL(response.url()).pathname.endsWith('/authorization-rules/preview'),
+        new URL(response.url()).pathname.endsWith('/rules/preview'),
     );
     await page.getByRole('button', { name: 'Run preview' }).click();
     const previewResult = await previewResponse;
@@ -241,7 +242,7 @@ try {
     assert.match(await page.getByRole('status').innerText(), /none \(deny\)/);
     await ruleCards.nth(0).locator('textarea').nth(0).fill('glob("private/{broken", resource_name)');
     const invalidGlobPreview = page.waitForResponse((response) =>
-        new URL(response.url()).pathname.endsWith('/authorization-rules/preview'),
+        new URL(response.url()).pathname.endsWith('/rules/preview'),
     );
     await page.getByRole('button', { name: 'Run preview' }).click();
     assert.equal((await invalidGlobPreview).status(), 422, 'malformed literal glob is rejected by preview');
@@ -250,7 +251,7 @@ try {
     await ruleCards.nth(0).locator('textarea').nth(0).fill('glob(resource_name, "private/repo")');
     await page.getByLabel('Resource name').fill('private/{broken');
     const invalidDynamicGlob = page.waitForResponse((response) =>
-        new URL(response.url()).pathname.endsWith('/authorization-rules/preview'),
+        new URL(response.url()).pathname.endsWith('/rules/preview'),
     );
     await page.getByRole('button', { name: 'Run preview' }).click();
     assert.equal((await invalidDynamicGlob).status(), 422, 'malformed dynamic glob fails closed during preview');
@@ -258,8 +259,7 @@ try {
     await ruleCards.nth(0).locator('textarea').nth(0).fill(globRule);
     await page.getByLabel('Resource name').fill('private/repo');
     const rulesSaved = page.waitForResponse(
-        (response) =>
-            response.request().method() === 'PUT' && new URL(response.url()).pathname.endsWith('/authorization-rules'),
+        (response) => response.request().method() === 'PUT' && new URL(response.url()).pathname.endsWith('/rules'),
     );
     await page.getByRole('button', { name: 'Save rules' }).click();
     assert.ok((await rulesSaved).status() < 400, 'ordered authorization rules save');
@@ -267,7 +267,7 @@ try {
     assert.equal(await page.locator('article').count(), 2, 'ordered rules persist after reload');
     assert.equal(await page.locator('article textarea').nth(0).inputValue(), globRule);
     assert.equal(await page.getByLabel('Actions', { exact: true }).nth(1).inputValue(), 'pull\ndelete\npush');
-    await page.goto(`${origin}/users`);
+    await page.goto(`${origin}/admin/users`);
     const ordinaryPage = await browser.newPage({ ignoreHTTPSErrors: true });
     await ordinaryPage.goto(ordinaryInvitation);
     await ordinaryPage.getByLabel('Password', { exact: true }).fill('ordinary user password');
@@ -295,7 +295,7 @@ try {
     });
     ordinaryPage.on('response', (response) => {
         if (
-            !/\/(password-change-requests|password-change-registration-requests)$/.test(
+            !/\/(profile\/password\/begin|profile\/password\/registration\/begin)$/.test(
                 new URL(response.url()).pathname,
             )
         )
@@ -324,7 +324,7 @@ try {
     assert.equal(await ordinaryPage.getByRole('link', { name: 'Groups', exact: true }).count(), 0);
     assert.equal(await ordinaryPage.getByRole('link', { name: 'Security audit', exact: true }).count(), 0);
     assert.equal(await ordinaryPage.getByRole('link', { name: 'Anonymous access', exact: true }).count(), 0);
-    const deniedAdminPage = await ordinaryPage.goto(`${origin}/users`);
+    const deniedAdminPage = await ordinaryPage.goto(`${origin}/admin/users`);
     assert.equal(deniedAdminPage?.status(), 403, 'ordinary users cannot view account administration');
     const deniedRuleEditor = await ordinaryPage.goto(ordinaryRulesHref);
     assert.equal(deniedRuleEditor?.status(), 403, 'ordinary users cannot open another account rule editor');
@@ -346,17 +346,17 @@ try {
         return response.status;
     }, ordinaryRulesHref);
     assert.equal(deniedRulePreview, 403, 'ordinary users cannot preview account authorization rules');
-    const deniedAuditPage = await ordinaryPage.goto(`${origin}/audit`);
+    const deniedAuditPage = await ordinaryPage.goto(`${origin}/admin/audit`);
     assert.equal(deniedAuditPage?.status(), 403, 'ordinary users cannot inspect security audit history directly');
-    const deniedAnonymousPolicy = await ordinaryPage.goto(`${origin}/anonymous-policy`);
+    const deniedAnonymousPolicy = await ordinaryPage.goto(`${origin}/admin/anonymous-access`);
     assert.equal(deniedAnonymousPolicy?.status(), 403, 'ordinary users cannot open anonymous policy administration');
 
-    const ordinaryUserId = Number(ordinaryRulesHref.match(/\/users\/(\d+)\/authorization-rules$/)?.[1]);
+    const ordinaryUserId = Number(ordinaryRulesHref.match(/\/admin\/users\/(\d+)\/rules$/)?.[1]);
     assert.ok(
         Number.isInteger(ordinaryUserId) && ordinaryUserId > 0,
         'ordinary account id is present in its rule-editor URL',
     );
-    const groupsPage = await page.goto(`${origin}/groups`);
+    const groupsPage = await page.goto(`${origin}/admin/groups`);
     assert.equal(groupsPage?.status(), 200, 'administrator can open group administration');
     const groupPageData = async () => {
         const raw = await page.locator('script[data-page]').textContent();
@@ -397,9 +397,9 @@ try {
             { method, path, body },
         );
     const createGroup = async (name: string) => {
-        const response = await groupRequest('POST', '/groups', { name });
+        const response = await groupRequest('POST', '/admin/groups', { name });
         assert.ok(response.status < 400, `create group ${name}: ${response.status} ${response.text}`);
-        await page.goto(`${origin}/groups`);
+        await page.goto(`${origin}/admin/groups`);
         const data = await groupPageData();
         const group = data.props.groups.find((item) => item.name === name);
         assert.ok(group, `created group ${name} appears in persisted group list`);
@@ -410,7 +410,7 @@ try {
     const groupRules = new Map<number, Array<{ expression: string; actions: string[] }>>();
     let savedUserRules: Array<{ expression: string; actions: string[] }> = [];
     const saveGroupRules = async (groupId: number, rules: Array<{ expression: string; actions: string[] }>) => {
-        const response = await groupRequest('PUT', `/groups/${groupId}/authorization-rules`, { rules });
+        const response = await groupRequest('PUT', `/admin/groups/${groupId}/rules`, { rules });
         assert.ok(
             response.status < 400,
             `save group rules: request=${response.method} ${response.path}, response=${response.status} ${response.text}, final=${response.url}, redirected=${response.redirected}, allow=${response.allow}`,
@@ -418,18 +418,18 @@ try {
         groupRules.set(groupId, rules);
     };
     const setMemberships = async (groupIds: number[]) => {
-        const response = await groupRequest('PUT', `/users/${ordinaryUserId}/groups`, { group_ids: groupIds });
+        const response = await groupRequest('PUT', `/admin/users/${ordinaryUserId}/groups`, { group_ids: groupIds });
         assert.ok(response.status < 400, `replace ordered memberships: ${response.status} ${response.text}`);
     };
     const setUserRules = async (rules: Array<{ expression: string; actions: string[] }>) => {
-        const response = await groupRequest('PUT', `/users/${ordinaryUserId}/authorization-rules`, { rules });
+        const response = await groupRequest('PUT', `/admin/users/${ordinaryUserId}/rules`, { rules });
         assert.ok(response.status < 400, `save user rules: ${response.status} ${response.text}`);
         savedUserRules = rules;
     };
     const previewGroup = async (groupId: number) => {
         const rules = groupRules.get(groupId);
         assert.ok(rules, `group ${groupId} has a known saved draft`);
-        const response = await groupRequest('POST', `/groups/${groupId}/authorization-rules/preview`, {
+        const response = await groupRequest('POST', `/admin/groups/${groupId}/rules/preview`, {
             user_id: ordinaryUserId,
             rules,
             resource_type: 'repository',
@@ -440,7 +440,7 @@ try {
         return JSON.parse(response.text) as { matched: boolean; actions: string[]; index: number };
     };
     const previewAccount = async () => {
-        const response = await groupRequest('POST', `/users/${ordinaryUserId}/authorization-rules/preview`, {
+        const response = await groupRequest('POST', `/admin/users/${ordinaryUserId}/rules/preview`, {
             rules: savedUserRules,
             resource_type: 'repository',
             resource_name: 'team/app',
@@ -483,7 +483,7 @@ try {
     assert.equal(effective.matched, false, 'group preview only evaluates groups in the account’s saved memberships');
     await setMemberships([secondGroupId, firstGroupId]);
 
-    await page.goto(`${origin}/groups`);
+    await page.goto(`${origin}/admin/groups`);
     const ordinaryMembershipCard = page
         .locator('article')
         .filter({ has: page.getByRole('heading', { name: 'Ordinary User', exact: true }) });
@@ -493,7 +493,7 @@ try {
     const reorderedMemberships = page.waitForResponse(
         (response) =>
             response.request().method() === 'PUT' &&
-            new URL(response.url()).pathname === `/users/${ordinaryUserId}/groups`,
+            new URL(response.url()).pathname === `/admin/users/${ordinaryUserId}/groups`,
     );
     await ordinaryMembershipCard.getByRole('button', { name: 'Save order' }).click();
     assert.ok((await reorderedMemberships).status() < 400, 'membership order is saved from the browser UI');
@@ -504,9 +504,7 @@ try {
         const disclosure = groupCard.locator('button[aria-expanded]');
         if ((await disclosure.getAttribute('aria-expanded')) !== 'true') await disclosure.click();
         await groupCard.getByLabel('Account').selectOption(String(ordinaryUserId));
-        const response = page.waitForResponse((item) =>
-            new URL(item.url()).pathname.endsWith('/authorization-rules/preview'),
-        );
+        const response = page.waitForResponse((item) => new URL(item.url()).pathname.endsWith('/rules/preview'));
         await groupCard.getByRole('button', { name: 'Run preview' }).click();
         assert.equal((await response).status(), 200, `${groupName} account preview is available`);
         return groupCard.getByRole('status').innerText();
@@ -523,7 +521,7 @@ try {
     const removedMembership = page.waitForResponse(
         (response) =>
             response.request().method() === 'PUT' &&
-            new URL(response.url()).pathname === `/users/${ordinaryUserId}/groups`,
+            new URL(response.url()).pathname === `/admin/users/${ordinaryUserId}/groups`,
     );
     await ordinaryMembershipCard.getByRole('button', { name: 'Save order' }).click();
     assert.ok((await removedMembership).status() < 400, 'membership removal is saved from the browser UI');
@@ -537,7 +535,7 @@ try {
     const restoreMembership = page.waitForResponse(
         (response) =>
             response.request().method() === 'PUT' &&
-            new URL(response.url()).pathname === `/users/${ordinaryUserId}/groups`,
+            new URL(response.url()).pathname === `/admin/users/${ordinaryUserId}/groups`,
     );
     await ordinaryMembershipCard.getByRole('button', { name: 'Save order' }).click();
     assert.ok(
@@ -547,7 +545,7 @@ try {
 
     await setUserRules([]);
     await setMemberships([firstGroupId, secondGroupId]);
-    await page.goto(`${origin}/groups`);
+    await page.goto(`${origin}/admin/groups`);
     const firstGroupCard = page
         .locator('article')
         .filter({ has: page.locator('button[aria-expanded]').filter({ hasText: 'browser-first' }) });
@@ -583,7 +581,7 @@ try {
     let stalePreviewIntercepted!: () => void;
     const stalePreviewGate = new Promise<void>((resolve) => (releaseStalePreview = resolve));
     const stalePreviewRequest = new Promise<void>((resolve) => (stalePreviewIntercepted = resolve));
-    await page.route('**/authorization-rules/preview', async (route) => {
+    await page.route('**/rules/preview', async (route) => {
         stalePreviewIntercepted();
         await stalePreviewGate;
         await route.fulfill({
@@ -596,13 +594,13 @@ try {
     await stalePreviewRequest;
     await firstGroupCard.getByLabel('Resource name').fill('team/changed-during-preview');
     releaseStalePreview();
-    await page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/authorization-rules/preview'));
+    await page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/rules/preview'));
     assert.equal(
         await firstGroupCard.getByRole('status').count(),
         0,
         'stale preview response cannot restore old results',
     );
-    await page.unroute('**/authorization-rules/preview');
+    await page.unroute('**/rules/preview');
     await firstGroupCard.getByLabel('Resource name').fill('team/app');
 
     await groupRuleEditor.locator('textarea').nth(0).fill('resource_type ==');
@@ -626,7 +624,7 @@ try {
     const groupRulesSavedFromUI = page.waitForResponse(
         (response) =>
             response.request().method() === 'PUT' &&
-            new URL(response.url()).pathname === `/groups/${firstGroupId}/authorization-rules`,
+            new URL(response.url()).pathname === `/admin/groups/${firstGroupId}/rules`,
     );
     await groupRuleEditor.getByRole('button', { name: 'Save rules' }).click();
     assert.ok(
@@ -669,7 +667,7 @@ try {
 
     await page.getByLabel('Group name').first().fill('browser-temporary');
     const createdGroup = page.waitForResponse(
-        (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/groups',
+        (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/admin/groups',
     );
     await page.getByRole('button', { name: 'Create group' }).click();
     assert.ok((await createdGroup).status() < 400, 'group creation works from the browser form');
@@ -680,7 +678,8 @@ try {
     await temporaryGroupCard.locator('button[aria-expanded]').click();
     await temporaryGroupCard.getByLabel('Group name').fill('browser-renamed');
     const renamedGroup = page.waitForResponse(
-        (response) => response.request().method() === 'PUT' && /\/groups\/\d+$/.test(new URL(response.url()).pathname),
+        (response) =>
+            response.request().method() === 'PUT' && /\/admin\/groups\/\d+$/.test(new URL(response.url()).pathname),
     );
     await temporaryGroupCard.getByRole('button', { name: 'Save name' }).click();
     assert.ok((await renamedGroup).status() < 400, 'group rename works from the browser form');
@@ -691,20 +690,20 @@ try {
     page.once('dialog', (dialog) => dialog.accept());
     const deletedGroup = page.waitForResponse(
         (response) =>
-            response.request().method() === 'DELETE' && /\/groups\/\d+$/.test(new URL(response.url()).pathname),
+            response.request().method() === 'DELETE' && /\/admin\/groups\/\d+$/.test(new URL(response.url()).pathname),
     );
     await renamedGroupCard.getByRole('button', { name: 'Delete group' }).click();
     assert.ok((await deletedGroup).status() < 400, 'group deletion works from the browser form');
 
-    const forbiddenGroupsPage = await ordinaryPage.goto(`${origin}/groups`);
+    const forbiddenGroupsPage = await ordinaryPage.goto(`${origin}/admin/groups`);
     assert.equal(forbiddenGroupsPage?.status(), 403, 'ordinary users cannot open group administration');
     for (const [label, method, path, body] of [
-        ['group edit', 'PUT', `/groups/${firstGroupId}`, { name: 'changed' }],
-        ['group rule edit', 'PUT', `/groups/${firstGroupId}/authorization-rules`, { rules: [] }],
+        ['group edit', 'PUT', `/admin/groups/${firstGroupId}`, { name: 'changed' }],
+        ['group rule edit', 'PUT', `/admin/groups/${firstGroupId}/rules`, { rules: [] }],
         [
             'group preview',
             'POST',
-            `/groups/${firstGroupId}/authorization-rules/preview`,
+            `/admin/groups/${firstGroupId}/rules/preview`,
             {
                 user_id: ordinaryUserId,
                 rules: [],
@@ -713,7 +712,7 @@ try {
                 credential_kind: 'pat',
             },
         ],
-        ['membership edit', 'PUT', `/users/${ordinaryUserId}/groups`, { group_ids: [firstGroupId] }],
+        ['membership edit', 'PUT', `/admin/users/${ordinaryUserId}/groups`, { group_ids: [firstGroupId] }],
     ] as const) {
         const status = await ordinaryPage.evaluate(
             async ({ method, path, body }) => {
@@ -743,7 +742,7 @@ try {
     }
     await page.goto(adminRulesHref);
     assert.equal(await page.locator('article').count(), 2, 'ordered rules persist across an application restart');
-    await page.goto(`${origin}/groups`);
+    await page.goto(`${origin}/admin/groups`);
     const persistedGroups = await groupPageData();
     assert.equal(persistedGroups.component, 'Groups/Index');
     assert.deepEqual(
@@ -753,7 +752,7 @@ try {
     );
     effective = await previewGroup(secondGroupId);
     assert.deepEqual(effective.actions, ['pull'], 'group rules and effective preview survive an application restart');
-    const auditPage = await page.goto(`${origin}/audit`);
+    const auditPage = await page.goto(`${origin}/admin/audit`);
     assert.equal(auditPage?.status(), 200, 'administrator can inspect security audit history after a restart');
     await page.getByRole('heading', { name: 'Security audit', exact: true }).waitFor();
     await page.getByRole('cell', { name: 'groups.updated', exact: true }).first().waitFor();
@@ -794,7 +793,7 @@ try {
     }
     await page.goto(`${origin}/dashboard`);
 
-    await page.goto(`${origin}/users`);
+    await page.goto(`${origin}/admin/users`);
     const ordinaryAdminRow = page.locator('tbody tr').nth(ordinaryRowIndex);
     await ordinaryAdminRow.getByRole('button', { name: 'Issue recovery invitation' }).click();
     const recoveryInvitationField = page.getByRole('textbox', { name: 'One-time recovery invitation URL' });
@@ -829,7 +828,7 @@ try {
     page.once('dialog', (dialog) => dialog.accept());
     const deleteResponse = page.waitForResponse(
         (response) =>
-            response.request().method() === 'DELETE' && new URL(response.url()).pathname.startsWith('/users/'),
+            response.request().method() === 'DELETE' && new URL(response.url()).pathname.startsWith('/admin/users/'),
     );
     await page.locator('tbody tr').nth(ordinaryRowIndex).getByRole('button', { name: 'Delete user' }).click();
     const deleted = await deleteResponse;

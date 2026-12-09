@@ -27,7 +27,7 @@
             actions: rule.actions.includes('pull') ? ['pull'] : []
         }));
         form.catalog_enabled = catalogEnabled;
-        form.put('/anonymous-policy');
+        form.put('/admin/anonymous-access');
     }
 
     function move(index: number, offset: number) {
@@ -40,7 +40,7 @@
         preview = null;
         previewError = '';
         try {
-            const response = await fetch('/anonymous-policy/preview', {
+            const response = await fetch('/admin/anonymous-access/preview', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 body: JSON.stringify({
@@ -65,7 +65,7 @@
         catalogPreview = null;
         catalogPreviewError = '';
         try {
-            const response = await fetch('/anonymous-policy/preview-catalog', {
+            const response = await fetch('/admin/anonymous-access/preview-catalog', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 body: JSON.stringify({ catalog_enabled: catalogEnabled })
@@ -85,7 +85,7 @@
 <AppLayout>
     <div class="space-y-8">
         <header>
-            <p class="text-sm font-medium text-blue-700">Administration / <Link href="/users" class="underline">Users</Link></p>
+            <p class="text-sm font-medium text-blue-700">Administration / <Link href="/admin/users" class="underline">Users</Link></p>
             <h1 class="mt-1 text-3xl font-semibold tracking-tight">Anonymous access policy</h1>
             <p class="mt-2 text-sm text-slate-600">Rules apply to the built-in anonymous principal only—not to enrolled users or personal access tokens. Rules are evaluated in order; the first match grants only its listed actions. No match or an empty action list denies access.</p>
         </header>

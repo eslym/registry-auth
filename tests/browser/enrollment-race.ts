@@ -15,7 +15,7 @@ try {
     const prepared = await Promise.all(
         [1, 2].map(async () => {
             const start = opaque.client.startRegistration({ password });
-            const response = await browser.post('/enrollment-requests', {
+            const response = await browser.post('/enroll/begin', {
                 data: { invitation, value: start.registrationRequest },
                 headers,
             });
@@ -34,14 +34,14 @@ try {
     // Keep both valid registration records ready before either consumes the invitation.
     const outcomes = await Promise.all(
         prepared.map((registrationRecord) =>
-            browser.post('/enroll', { data: { invitation, value: registrationRecord }, headers }),
+            browser.post('/enroll/finish', { data: { invitation, value: registrationRecord }, headers }),
         ),
     );
     const statuses = outcomes.map((outcome) => outcome.status()).sort((left, right) => left - right);
     assert.deepEqual(statuses, [200, 422], 'only one competing enrollment can consume the invitation');
 
     const loginStart = opaque.client.startLogin({ password });
-    const challenge = await browser.post('/login-requests', {
+    const challenge = await browser.post('/login/begin', {
         data: { email: 'admin@example.test', value: loginStart.startLoginRequest },
         headers,
     });
@@ -54,7 +54,7 @@ try {
         keyStretching,
     });
     assert.ok(login, 'the winning enrollment can complete OPAQUE login');
-    const loggedIn = await browser.post('/login', {
+    const loggedIn = await browser.post('/login/finish', {
         data: { tx: loginResponse.tx, value: login.finishLoginRequest },
         headers,
     });

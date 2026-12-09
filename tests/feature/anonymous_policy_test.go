@@ -149,7 +149,7 @@ func TestAdministratorsManageOrderedAnonymousPullRulesAndCatalogSeparately(t *te
 	client := tests.New(t)
 	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 	ordinary := client.Create(factories.User)
-	const path = "/anonymous-policy"
+	const path = "/admin/anonymous-access"
 
 	client.Get(path).AssertRedirect("/login")
 	client.ActingAs(&ordinary).Get(path).AssertForbidden()
@@ -177,7 +177,7 @@ func TestAdministratorsManageOrderedAnonymousPullRulesAndCatalogSeparately(t *te
 		"event":   "anonymous_policy.updated",
 		"outcome": "success",
 	})
-	adminClient.Get("/audit").AssertOK().AssertSee("anonymous_policy.updated").AssertSee("anonymous")
+	adminClient.Get("/admin/audit").AssertOK().AssertSee("anonymous_policy.updated").AssertSee("anonymous")
 
 	adminClient.PostJSON(path+"/preview", map[string]any{
 		"rules": rules, "resource_type": "repository", "resource_name": "public/app", "action": "pull",

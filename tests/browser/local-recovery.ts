@@ -22,7 +22,7 @@ try {
         headers = { 'X-XSRF-TOKEN': decodeURIComponent(csrf.value), Accept: 'application/json' };
         const invitation = new URL(url).hash.slice(1);
         const start = opaque.client.startRegistration({ password });
-        const challengeResponse = await browser.post('/enrollment-requests', {
+        const challengeResponse = await browser.post('/enroll/begin', {
             data: { invitation, value: start.registrationRequest },
             headers,
         });
@@ -34,12 +34,12 @@ try {
             registrationResponse: challenge.value,
             keyStretching,
         });
-        const failedEnrollment = await browser.post('/enroll', {
+        const failedEnrollment = await browser.post('/enroll/finish', {
             data: { invitation, value: 'not-an-opaque-record' },
             headers,
         });
         assert.equal(failedEnrollment.status(), 422, 'an invalid OPAQUE proof cannot enroll the account');
-        const response = await browser.post('/enroll', {
+        const response = await browser.post('/enroll/finish', {
             data: { invitation, value: finish.registrationRecord },
             headers,
         });
@@ -49,7 +49,7 @@ try {
         csrf = (await browser.storageState()).cookies.find((cookie) => cookie.name === 'XSRF-TOKEN')!;
         headers = { 'X-XSRF-TOKEN': decodeURIComponent(csrf.value), Accept: 'application/json' };
         const start = opaque.client.startLogin({ password });
-        const challenge = await browser.post('/login-requests', {
+        const challenge = await browser.post('/login/begin', {
             data: { email: 'admin@example.test', value: start.startLoginRequest },
             headers,
         });
@@ -62,7 +62,7 @@ try {
             keyStretching,
         });
         assert.ok(finish, 'OPAQUE proof matches the registered password');
-        const response = await browser.post('/login', {
+        const response = await browser.post('/login/finish', {
             data: { tx: login.tx, value: finish.finishLoginRequest },
             headers,
         });
@@ -83,7 +83,7 @@ try {
 
     await enroll(recoveryURL, 'recovered administrator password');
     const oldStart = opaque.client.startLogin({ password: 'first administrator password' });
-    const oldChallenge = await browser.post('/login-requests', {
+    const oldChallenge = await browser.post('/login/begin', {
         data: { email: 'admin@example.test', value: oldStart.startLoginRequest },
         headers,
     });
@@ -98,7 +98,7 @@ try {
         }),
         'the pre-recovery OPAQUE credential no longer authenticates',
     );
-    const replay = await browser.post('/enrollment-requests', {
+    const replay = await browser.post('/enroll/begin', {
         data: { invitation: recoveryInvitation, value: 'not-an-opaque-message' },
         headers,
     });

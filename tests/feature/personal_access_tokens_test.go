@@ -23,8 +23,8 @@ import (
 func TestPATCreationRequiresRecentOPAQUEAuthentication(t *testing.T) {
 	client := tests.New(t)
 	user := client.Create(factories.User)
-	client.PostJSON("/personal-access-tokens", map[string]any{"name": "automation", "mode": "inherit"}).AssertUnauthorized()
-	client.ActingAs(&user).PostJSON("/personal-access-tokens", map[string]any{
+	client.PostJSON("/profile/tokens", map[string]any{"name": "automation", "mode": "inherit"}).AssertUnauthorized()
+	client.ActingAs(&user).PostJSON("/profile/tokens", map[string]any{
 		"name": "automation", "mode": "inherit",
 	}).AssertForbidden()
 	client.AssertDatabaseCount("registry_personal_access_tokens", 0)
@@ -34,11 +34,11 @@ func TestPATCredentialConfirmationRequiresRealOPAQUEProof(t *testing.T) {
 	client := tests.New(t)
 	user := client.Create(factories.User)
 	browser := client.ActingAs(&user)
-	browser.PostJSON("/credential-confirmation-requests", map[string]string{"value": "malformed"}).
+	browser.PostJSON("/profile/password/confirm/begin", map[string]string{"value": "malformed"}).
 		AssertUnprocessable().AssertInvalid("value")
-	browser.PostJSON("/credential-confirmation", map[string]string{"tx": "invalid", "value": "malformed"}).
+	browser.PostJSON("/profile/password/confirm/finish", map[string]string{"tx": "invalid", "value": "malformed"}).
 		AssertUnprocessable().AssertInvalid("value")
-	browser.PostJSON("/personal-access-tokens", map[string]any{"name": "unproven", "mode": "inherit"}).AssertForbidden()
+	browser.PostJSON("/profile/tokens", map[string]any{"name": "unproven", "mode": "inherit"}).AssertForbidden()
 }
 
 func TestRestrictedPATsCannotExtendAccountGrantsAndRevocationIsImmediate(t *testing.T) {
@@ -51,7 +51,7 @@ func TestRestrictedPATsCannotExtendAccountGrantsAndRevocationIsImmediate(t *test
 	browser := p.clock.ActingAs(&user).WithSession(map[string]any{
 		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(p.clock.Context()).Unix(),
 	})
-	response := browser.PostJSON("/personal-access-tokens", map[string]any{
+	response := browser.PostJSON("/profile/tokens", map[string]any{
 		"name": "restricted", "mode": "restricted",
 		"rules": []map[string]any{
 			{"expression": `resource_name == "team/private"`, "actions": []string{}},
@@ -94,7 +94,7 @@ func TestRestrictedPATsCannotExtendAccountGrantsAndRevocationIsImmediate(t *test
 	if denied.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("ordered deny bypassed: %d", denied.StatusCode)
 	}
-	browser.DeleteJSON("/personal-access-tokens/" + issued.Token.ID).AssertRedirect("/personal-access-tokens")
+	browser.DeleteJSON("/profile/tokens/" + issued.Token.ID).AssertRedirect("/profile/tokens")
 	request, _ = http.NewRequest(http.MethodGet, p.origin+"/api/token?service=registry", nil)
 	request.SetBasicAuth(issued.Token.ID, issued.Secret)
 	revoked, err := p.http.Do(request)
@@ -125,7 +125,7 @@ func TestPATExpiryAndRestrictionValidation(t *testing.T) {
 		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(client.Context()).Unix(),
 	})
 	for _, expiry := range []any{nil, "", "not-a-date", date.Now(client.Context()).Format(time.RFC3339), date.Now(client.Context()).Add(366 * 24 * time.Hour).Format(time.RFC3339)} {
-		browser.PostJSON("/personal-access-tokens", map[string]any{
+		browser.PostJSON("/profile/tokens", map[string]any{
 			"name": "invalid expiry", "mode": "inherit", "expires_at": expiry,
 		}).AssertUnprocessable().AssertInvalid("expires_at")
 	}
@@ -134,23 +134,23 @@ func TestPATExpiryAndRestrictionValidation(t *testing.T) {
 		[]map[string]any{{"expression": "true", "actions": []string{"admin"}}},
 		[]map[string]any{{"expression": `glob("broken/{", resource_name)`, "actions": []string{"pull"}}},
 	} {
-		browser.PostJSON("/personal-access-tokens", map[string]any{
+		browser.PostJSON("/profile/tokens", map[string]any{
 			"name": "invalid restrictions", "mode": "restricted", "rules": rules,
 		}).AssertUnprocessable().AssertInvalid("rules")
 	}
-	browser.PostJSON("/personal-access-tokens", map[string]any{
+	browser.PostJSON("/profile/tokens", map[string]any{
 		"name": "ambiguous", "mode": "inherit", "rules": []map[string]any{{"expression": "true", "actions": []string{"pull"}}},
 	}).AssertUnprocessable().AssertInvalid("rules")
-	browser.PostJSON("/personal-access-tokens", map[string]any{"mode": "anything"}).
+	browser.PostJSON("/profile/tokens", map[string]any{"mode": "anything"}).
 		AssertUnprocessable().AssertInvalid("name", "mode")
 	client.AssertDatabaseCount("registry_personal_access_tokens", 0)
-	browser.PostJSON("/personal-access-tokens", map[string]any{
+	browser.PostJSON("/profile/tokens", map[string]any{
 		"name": "maximum expiry", "mode": "restricted", "rules": []any{},
 		"expires_at": date.Now(client.Context()).Add(365 * 24 * time.Hour).UTC().Format(time.RFC3339),
 	}).AssertCreated().AssertJSONPath("token.rules", []any{})
 	other := client.Create(factories.User)
 	browser.WithSession(map[string]any{"opaque_confirmed_user": other.ID}).
-		PostJSON("/personal-access-tokens", map[string]any{"name": "wrong identity", "mode": "inherit"}).AssertForbidden()
+		PostJSON("/profile/tokens", map[string]any{"name": "wrong identity", "mode": "inherit"}).AssertForbidden()
 }
 
 func TestPATDefaultLifetimeAndConfirmationExpiry(t *testing.T) {
@@ -159,14 +159,14 @@ func TestPATDefaultLifetimeAndConfirmationExpiry(t *testing.T) {
 	browser := client.ActingAs(&user).WithSession(map[string]any{
 		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(client.Context()).Unix(),
 	})
-	browser.PostJSON("/personal-access-tokens", map[string]any{"name": "one day", "mode": "inherit"}).
+	browser.PostJSON("/profile/tokens", map[string]any{"name": "one day", "mode": "inherit"}).
 		AssertCreated().AssertJSONPath("token.expires_at", date.Now(client.Context()).Add(24*time.Hour).Unix())
-	browser.Travel(5*time.Minute).PostJSON("/personal-access-tokens", map[string]any{"name": "stale", "mode": "inherit"}).AssertForbidden()
-	browser.Get("/personal-access-tokens").AssertOK().AssertInertia("PersonalAccessTokens/Index").
+	browser.Travel(5*time.Minute).PostJSON("/profile/tokens", map[string]any{"name": "stale", "mode": "inherit"}).AssertForbidden()
+	browser.Get("/profile/tokens").AssertOK().AssertInertia("PersonalAccessTokens/Index").
 		AssertProp("freshAuthentication", false).AssertProp("tokens.0.name", "one day").
 		AssertProp("maxExpiry", date.Now(client.Context()).Add(365*24*time.Hour).UTC().Format(time.RFC3339))
-	browser.PutJSON(fmt.Sprintf("/users/%d/authorization-rules", user.ID), map[string]any{"rules": []any{}}).AssertForbidden()
-	browser.PutJSON(fmt.Sprintf("/users/%d/groups", user.ID), map[string]any{"groups": []any{}}).AssertForbidden()
+	browser.PutJSON(fmt.Sprintf("/admin/users/%d/rules", user.ID), map[string]any{"rules": []any{}}).AssertForbidden()
+	browser.PutJSON(fmt.Sprintf("/admin/users/%d/groups", user.ID), map[string]any{"groups": []any{}}).AssertForbidden()
 }
 
 func TestOwnersCanIssueAndInspectExpiringPATsWithoutRedisplayingSecrets(t *testing.T) {
@@ -176,7 +176,7 @@ func TestOwnersCanIssueAndInspectExpiringPATsWithoutRedisplayingSecrets(t *testi
 	browser := client.ActingAs(&user).WithSession(map[string]any{
 		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(client.Context()).Unix(),
 	})
-	response := browser.PostJSON("/personal-access-tokens", map[string]any{"name": "automation", "mode": "inherit"}).
+	response := browser.PostJSON("/profile/tokens", map[string]any{"name": "automation", "mode": "inherit"}).
 		AssertCreated().AssertHeader("Cache-Control", "no-store").AssertJSONPath("token.name", "automation").
 		AssertJSONPath("token.mode", "inherit").
 		AssertJSONPath("token.expires_at", date.Now(client.Context()).Add(90*24*time.Hour).Unix())
@@ -203,24 +203,24 @@ func TestOwnersCanIssueAndInspectExpiringPATsWithoutRedisplayingSecrets(t *testi
 	client.AssertDatabaseHas("security_audit_events", db.Values{
 		"actor": fmt.Sprint(user.ID), "target": issued.Token.ID, "event": "pat.created", "outcome": "success",
 	})
-	inspection := browser.GetJSON("/personal-access-tokens/"+issued.Token.ID).AssertOK().
+	inspection := browser.GetJSON("/profile/tokens/"+issued.Token.ID).AssertOK().
 		AssertJSONPath("name", "automation")
 	if strings.Contains(inspection.Body, issued.Secret) || strings.Contains(inspection.Body, "secret_hash") {
 		t.Fatal("inspection leaked a reusable secret or verifier")
 	}
 	other := client.Create(factories.User)
-	client.NewBrowser().ActingAs(&other).Get("/personal-access-tokens").
+	client.NewBrowser().ActingAs(&other).Get("/profile/tokens").
 		AssertOK().AssertInertia("PersonalAccessTokens/Index").AssertProp("tokens", []any{})
-	client.NewBrowser().ActingAs(&other).GetJSON("/personal-access-tokens/" + issued.Token.ID).AssertNotFound()
-	client.NewBrowser().ActingAs(&other).DeleteJSON("/personal-access-tokens/" + issued.Token.ID).AssertNotFound()
-	client.NewBrowser().ActingAs(&other).Post("/personal-access-tokens/"+issued.Token.ID+"/pause", nil).AssertNotFound()
-	client.NewBrowser().ActingAs(&other).Post("/personal-access-tokens/"+issued.Token.ID+"/resume", nil).AssertNotFound()
-	index := browser.Get("/personal-access-tokens").AssertOK()
+	client.NewBrowser().ActingAs(&other).GetJSON("/profile/tokens/" + issued.Token.ID).AssertNotFound()
+	client.NewBrowser().ActingAs(&other).DeleteJSON("/profile/tokens/" + issued.Token.ID).AssertNotFound()
+	client.NewBrowser().ActingAs(&other).Post("/profile/tokens/"+issued.Token.ID+"/pause", nil).AssertNotFound()
+	client.NewBrowser().ActingAs(&other).Post("/profile/tokens/"+issued.Token.ID+"/resume", nil).AssertNotFound()
+	index := browser.Get("/profile/tokens").AssertOK()
 	if strings.Contains(index.Body, issued.Secret) || strings.Contains(index.Body, "secret_hash") {
 		t.Fatal("token list leaked a reusable secret or verifier")
 	}
-	browser.DeleteJSON("/personal-access-tokens/" + issued.Token.ID).AssertRedirect("/personal-access-tokens")
-	browser.GetJSON("/personal-access-tokens/"+issued.Token.ID).AssertOK().
+	browser.DeleteJSON("/profile/tokens/" + issued.Token.ID).AssertRedirect("/profile/tokens")
+	browser.GetJSON("/profile/tokens/"+issued.Token.ID).AssertOK().
 		AssertJSONPath("revoked_at", date.Now(client.Context()).Unix())
 	events, err := model.Query[models.SecurityAuditEvent]().Get(client.Context())
 	if err != nil {
@@ -233,7 +233,7 @@ func TestOwnersCanIssueAndInspectExpiringPATsWithoutRedisplayingSecrets(t *testi
 	if strings.Contains(string(encoded), issued.Secret) {
 		t.Fatal("audit exposed reusable PAT secret")
 	}
-	auditPage := client.ActingAs(&admin).Get("/audit").AssertOK().AssertInertia("Audit/Index")
+	auditPage := client.ActingAs(&admin).Get("/admin/audit").AssertOK().AssertInertia("Audit/Index")
 	if strings.Contains(auditPage.Body, issued.Secret) ||
 		!strings.Contains(auditPage.Body, "pat.created") ||
 		!strings.Contains(auditPage.Body, "pat.revoked") {
@@ -247,7 +247,7 @@ func TestExpiredPATCannotIssueRegistryCredentials(t *testing.T) {
 	browser := p.clock.ActingAs(&user).WithSession(map[string]any{
 		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(p.clock.Context()).Unix(),
 	})
-	response := browser.PostJSON("/personal-access-tokens", map[string]any{"name": "one hour", "mode": "inherit"}).AssertCreated()
+	response := browser.PostJSON("/profile/tokens", map[string]any{"name": "one hour", "mode": "inherit"}).AssertCreated()
 	var issued struct {
 		Token struct {
 			ID string `json:"id"`
@@ -284,7 +284,7 @@ func TestResumeRejectsExpiredAndRevokedPATs(t *testing.T) {
 	if err := model.Create(client.Context(), &expired); err != nil {
 		t.Fatal(err)
 	}
-	browser.Post("/personal-access-tokens/"+expired.ID+"/resume", nil).AssertConflict()
+	browser.Post("/profile/tokens/"+expired.ID+"/resume", nil).AssertConflict()
 
 	revokedAt := date.Now(client.Context()).Unix()
 	revoked := models.RegistryPersonalAccessToken{
@@ -295,7 +295,7 @@ func TestResumeRejectsExpiredAndRevokedPATs(t *testing.T) {
 	if err := model.Create(client.Context(), &revoked); err != nil {
 		t.Fatal(err)
 	}
-	browser.Post("/personal-access-tokens/"+revoked.ID+"/resume", nil).AssertConflict()
+	browser.Post("/profile/tokens/"+revoked.ID+"/resume", nil).AssertConflict()
 	client.AssertDatabaseHas("security_audit_events", db.Values{
 		"target": expired.ID, "event": "pat.resumed", "outcome": "rejected",
 	})
@@ -317,7 +317,7 @@ func TestPausedPATRejectsIssuanceAndOldBearerAfterResume(t *testing.T) {
 	browser := p.clock.ActingAs(&user).WithSession(map[string]any{
 		"opaque_confirmed_user": user.ID, "opaque_confirmed_at": date.Now(p.clock.Context()).Unix(),
 	})
-	created := browser.PostJSON("/personal-access-tokens", map[string]any{
+	created := browser.PostJSON("/profile/tokens", map[string]any{
 		"name": "deploy", "mode": "inherit",
 	}).AssertCreated()
 	var pat struct {
@@ -382,7 +382,7 @@ func TestPausedPATRejectsIssuanceAndOldBearerAfterResume(t *testing.T) {
 		return issueResult.status, issueResult.token, lifecycle
 	}
 
-	issuanceDuringPause, bearerDuringPause, pauseResponse := concurrent("/personal-access-tokens/" + pat.Token.ID + "/pause")
+	issuanceDuringPause, bearerDuringPause, pauseResponse := concurrent("/profile/tokens/" + pat.Token.ID + "/pause")
 	if pauseResponse.status != http.StatusOK {
 		t.Fatalf("concurrent pause returned status=%d body=%s", pauseResponse.status, pauseResponse.body)
 	}
@@ -418,10 +418,10 @@ func TestPausedPATRejectsIssuanceAndOldBearerAfterResume(t *testing.T) {
 	if status, _ := issue(); status != http.StatusUnauthorized {
 		t.Fatalf("issuance after pause returned status=%d", status)
 	}
-	browser.Get("/personal-access-tokens").AssertInertia("PersonalAccessTokens/Index").
+	browser.Get("/profile/tokens").AssertInertia("PersonalAccessTokens/Index").
 		AssertProp("tokens.0.paused_at", *lifecycle.Token.PausedAt)
 	p.clock.NewBrowser().ActingAs(&user).
-		Post("/personal-access-tokens/"+pat.Token.ID+"/resume", nil).
+		Post("/profile/tokens/"+pat.Token.ID+"/resume", nil).
 		AssertForbidden()
 	if status, _ := issue(); status != http.StatusUnauthorized {
 		t.Fatalf("paused PAT issued a registry access token: status=%d", status)
@@ -440,7 +440,7 @@ func TestPausedPATRejectsIssuanceAndOldBearerAfterResume(t *testing.T) {
 	if status, _ := issue(); status != http.StatusUnauthorized {
 		t.Fatalf("issuance while paused returned status=%d", status)
 	}
-	issuanceDuringResume, bearerDuringResume, resumeResponse := concurrent("/personal-access-tokens/" + pat.Token.ID + "/resume")
+	issuanceDuringResume, bearerDuringResume, resumeResponse := concurrent("/profile/tokens/" + pat.Token.ID + "/resume")
 	if resumeResponse.status != http.StatusOK {
 		t.Fatalf("concurrent resume returned status=%d body=%s", resumeResponse.status, resumeResponse.body)
 	}
@@ -492,7 +492,7 @@ func TestPausedPATRejectsIssuanceAndOldBearerAfterResume(t *testing.T) {
 	if resumedOldBearer.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("resume revived a pre-pause bearer: status=%d", resumedOldBearer.StatusCode)
 	}
-	browser.Get("/personal-access-tokens").AssertInertia("PersonalAccessTokens/Index").
+	browser.Get("/profile/tokens").AssertInertia("PersonalAccessTokens/Index").
 		AssertProp("tokens.0.paused_at", nil)
 	p.clock.AssertDatabaseHas("security_audit_events", db.Values{
 		"target": pat.Token.ID, "event": "pat.paused", "outcome": "success",

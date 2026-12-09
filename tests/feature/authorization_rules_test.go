@@ -18,7 +18,7 @@ func TestAdministratorsCanPersistOrderedUserAuthorizationRules(t *testing.T) {
 	user := client.Create(factories.User)
 	adminClient := client.ActingAs(&admin)
 
-	path := fmt.Sprintf("/users/%d/authorization-rules", user.ID)
+	path := fmt.Sprintf("/admin/users/%d/rules", user.ID)
 	adminClient.PutJSON(path, map[string]any{
 		"rules": []map[string]any{
 			{"expression": `resource_name == "team/private"`, "actions": []string{}},
@@ -53,7 +53,7 @@ func TestOnlyAdministratorsCanEditAuthorizationRulesAndInvalidRulesStayInactive(
 	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 	user := client.Create(factories.User)
 	ordinary := client.Create(factories.User)
-	path := fmt.Sprintf("/users/%d/authorization-rules", user.ID)
+	path := fmt.Sprintf("/admin/users/%d/rules", user.ID)
 
 	client.ActingAs(&ordinary).Get(path).AssertForbidden()
 	client.ActingAs(&ordinary).PutJSON(path, map[string]any{"rules": []map[string]any{}}).AssertForbidden()
@@ -79,7 +79,7 @@ func TestAuthorizationRulePreviewDeniesRuntimeEvaluationErrors(t *testing.T) {
 	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 	user := client.Create(factories.User)
 
-	client.ActingAs(&admin).PostJSON(fmt.Sprintf("/users/%d/authorization-rules/preview", user.ID), map[string]any{
+	client.ActingAs(&admin).PostJSON(fmt.Sprintf("/admin/users/%d/rules/preview", user.ID), map[string]any{
 		"rules":           []map[string]any{{"expression": `principal_groups[0] == "release"`, "actions": []string{"pull"}}},
 		"resource_type":   "repository",
 		"resource_name":   "team/app",
@@ -91,7 +91,7 @@ func TestRepositoryGlobPolicyValidationAndPreviewShareTheLiveEvaluator(t *testin
 	client := tests.New(t)
 	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 	user := client.Create(factories.User)
-	path := fmt.Sprintf("/users/%d/authorization-rules", user.ID)
+	path := fmt.Sprintf("/admin/users/%d/rules", user.ID)
 	adminClient := client.ActingAs(&admin)
 
 	adminClient.PutJSON(path, map[string]any{

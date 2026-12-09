@@ -77,7 +77,7 @@
 
     function saveName(group: Group) {
         nameForm.name = nameFor(group);
-        nameForm.put(`/groups/${group.id}`, {
+        nameForm.put(`/admin/groups/${group.id}`, {
             onSuccess: () => {
                 delete nameDrafts[group.id];
                 invalidatePreview();
@@ -87,7 +87,7 @@
 
     function saveRules(group: Group) {
         ruleForm.rules = editableRules(group).map((rule) => ({ expression: rule.expression, actions: [...rule.actions] }));
-        ruleForm.put(`/groups/${group.id}/authorization-rules`, {
+        ruleForm.put(`/admin/groups/${group.id}/rules`, {
             onSuccess: () => {
                 delete ruleDrafts[group.id];
                 invalidatePreview();
@@ -98,7 +98,7 @@
     function saveMemberships(user: User) {
         membershipForm.group_ids = [...editableMemberships(user)];
         membershipForm.clearErrors();
-        membershipForm.put(`/users/${user.id}/groups`, {
+        membershipForm.put(`/admin/users/${user.id}/groups`, {
             onSuccess: () => {
                 delete membershipDrafts[user.id];
                 invalidatePreview();
@@ -145,7 +145,7 @@
         const rules = editableRules(group).map((rule) => ({ expression: rule.expression, actions: [...rule.actions] }));
         previewing = true;
         try {
-            const response = await fetch(`/groups/${group.id}/authorization-rules/preview`, {
+            const response = await fetch(`/admin/groups/${group.id}/rules/preview`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 body: JSON.stringify({
@@ -179,7 +179,7 @@
 
         <section class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="create-heading">
             <h2 id="create-heading" class="text-lg font-semibold">Add a group</h2>
-            <form class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end" onsubmit={(event) => { event.preventDefault(); createForm.post('/groups', { onSuccess: invalidatePreview }); }}>
+            <form class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end" onsubmit={(event) => { event.preventDefault(); createForm.post('/admin/groups', { onSuccess: invalidatePreview }); }}>
                 <label class="flex-1 text-sm font-medium">Group name
                     <input bind:value={createForm.name} name="name" required minlength="2" maxlength="255" class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-normal" />
                     {#if createForm.errors.name}<span role="alert" class="mt-1 block text-sm text-red-700">{createForm.errors.name}</span>{/if}
@@ -203,7 +203,7 @@
                             <span class="font-semibold">{group.name}</span>
                             <span class="ml-2 text-sm text-slate-500">{group.rules.length} {group.rules.length === 1 ? 'saved rule' : 'saved rules'}</span>
                         </button>
-                        <button type="button" onclick={() => { if (confirm(`Delete the group “${group.name}”?`)) deleteForm.delete(`/groups/${group.id}`, { onSuccess: () => { delete nameDrafts[group.id]; delete ruleDrafts[group.id]; membershipDrafts = {}; if (activeGroupId === group.id) activeGroupId = null; invalidatePreview(); } }); }} class="rounded-md border border-red-200 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50">Delete group</button>
+                        <button type="button" onclick={() => { if (confirm(`Delete the group “${group.name}”?`)) deleteForm.delete(`/admin/groups/${group.id}`, { onSuccess: () => { delete nameDrafts[group.id]; delete ruleDrafts[group.id]; membershipDrafts = {}; if (activeGroupId === group.id) activeGroupId = null; invalidatePreview(); } }); }} class="rounded-md border border-red-200 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50">Delete group</button>
                     </div>
                     {#if editing}
                         <div class="space-y-7 p-5">

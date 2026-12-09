@@ -34,8 +34,8 @@ func TestAdministratorRecoveryInvitationEndsExistingAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	response := client.ActingAs(&admin).Post(fmt.Sprintf("/users/%d/recovery-invitations", owner.ID), url.Values{})
-	response.AssertRedirect("/users")
+	response := client.ActingAs(&admin).Post(fmt.Sprintf("/admin/users/%d/recovery-invitations", owner.ID), url.Values{})
+	response.AssertRedirect("/admin/users")
 
 	paused, err := model.Find[models.RegistryPersonalAccessToken](client.Context(), pat.ID)
 	if err != nil || paused.PausedAt == nil || paused.Generation != 1 || string(paused.SecretHash) != string(secret[:]) {
@@ -70,7 +70,7 @@ func TestOnlyAdministratorsCanIssueRecoveryInvitations(t *testing.T) {
 	owner := client.Create(factories.User, func(user *models.User) { user.OpaqueRecord = new("existing-record") })
 
 	client.ActingAs(&actor).
-		Post(fmt.Sprintf("/users/%d/recovery-invitations", owner.ID), url.Values{}).
+		Post(fmt.Sprintf("/admin/users/%d/recovery-invitations", owner.ID), url.Values{}).
 		AssertForbidden()
 
 	client.AssertDatabaseHas("security_audit_events", db.Values{
@@ -142,7 +142,7 @@ func TestLocalRecoveryInvitationExpiresAtEnrollmentProtocolBoundary(t *testing.T
 	invitation := invitationFromCommand(t, output)
 
 	client.Travel(25 * time.Hour)
-	client.PostJSON("/enrollment-requests", map[string]string{
+	client.PostJSON("/enroll/begin", map[string]string{
 		"invitation": invitation,
 		"value":      "valid-shaped-but-not-an-opaque-message",
 	}).AssertUnprocessable().AssertInvalid("invitation")
@@ -165,7 +165,7 @@ func TestLocalRecoveryCanReissueAfterInterruptedEnrollment(t *testing.T) {
 		t.Fatal("recovery reissue reused the previous invitation")
 	}
 
-	client.PostJSON("/enrollment-requests", map[string]string{
+	client.PostJSON("/enroll/begin", map[string]string{
 		"invitation": first,
 		"value":      "valid-shaped-but-not-an-opaque-message",
 	}).AssertUnprocessable().AssertInvalid("invitation")
@@ -225,8 +225,8 @@ func TestRecoveryInvalidatesPreviouslyIssuedRegistryBearer(t *testing.T) {
 	}
 
 	p.clock.ActingAs(&admin).
-		Post(fmt.Sprintf("/users/%d/recovery-invitations", owner.ID), url.Values{}).
-		AssertRedirect("/users")
+		Post(fmt.Sprintf("/admin/users/%d/recovery-invitations", owner.ID), url.Values{}).
+		AssertRedirect("/admin/users")
 
 	request, _ = http.NewRequest(http.MethodGet, p.origin+"/v2/", nil)
 	request.Header.Set("Authorization", "Bearer "+bearer)
@@ -243,7 +243,7 @@ func TestRecoveryInvalidatesPreviouslyIssuedRegistryBearer(t *testing.T) {
 		"opaque_confirmed_at":         date.Now(p.clock.Context()).Unix(),
 		"opaque_confirmed_generation": owner.AuthGeneration,
 	})
-	staleConfirmation.PostJSON("/personal-access-tokens", map[string]any{"name": "late-automation", "mode": "inherit"}).
+	staleConfirmation.PostJSON("/profile/tokens", map[string]any{"name": "late-automation", "mode": "inherit"}).
 		AssertForbidden()
 	recoveredOwner, err := model.Find[models.User](p.clock.Context(), owner.ID)
 	if err != nil {
@@ -253,8 +253,8 @@ func TestRecoveryInvalidatesPreviouslyIssuedRegistryBearer(t *testing.T) {
 		"opaque_confirmed_user":       recoveredOwner.ID,
 		"opaque_confirmed_at":         date.Now(p.clock.Context()).Unix(),
 		"opaque_confirmed_generation": recoveredOwner.AuthGeneration,
-	}).Post("/personal-access-tokens/"+pat.ID+"/resume", url.Values{}).
-		AssertRedirect("/personal-access-tokens")
+	}).Post("/profile/tokens/"+pat.ID+"/resume", url.Values{}).
+		AssertRedirect("/profile/tokens")
 	stored, err := model.Find[models.RegistryPersonalAccessToken](p.clock.Context(), pat.ID)
 	if err != nil || stored.PausedAt != nil || stored.Generation != 1 || string(stored.SecretHash) != string(patVerifier[:]) {
 		t.Fatalf("freshly authorized resume did not retain the PAT secret or its recovery generation: %+v, %v", stored, err)

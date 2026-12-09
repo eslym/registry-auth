@@ -82,7 +82,7 @@
 
         <section class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm" aria-labelledby="create-heading">
             <h2 id="create-heading" class="text-lg font-semibold">Add a user</h2>
-            <form class="mt-4 grid gap-4 md:grid-cols-2" onsubmit={(event) => { event.preventDefault(); createForm.post('/users'); }}>
+            <form class="mt-4 grid gap-4 md:grid-cols-2" onsubmit={(event) => { event.preventDefault(); createForm.post('/admin/users'); }}>
                 <label class="text-sm font-medium">Name
                     <input bind:value={createForm.name} name="name" required autocomplete="name" class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-normal" />
                     {#if createForm.errors.name}<span class="mt-1 block text-sm text-red-700">{createForm.errors.name}</span>{/if}

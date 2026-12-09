@@ -20,26 +20,26 @@ func TestAdministratorsProvisionUsersAndOrdinaryUsersCannotManageAccounts(t *tes
 	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 	ordinary := client.Create(factories.User)
 
-	client.Get("/users").AssertRedirect("/login")
-	client.ActingAs(&ordinary).Get("/users").AssertForbidden()
-	client.ActingAs(&ordinary).Post("/users", url.Values{
+	client.Get("/admin/users").AssertRedirect("/login")
+	client.ActingAs(&ordinary).Get("/admin/users").AssertForbidden()
+	client.ActingAs(&ordinary).Post("/admin/users", url.Values{
 		"name": {"New User"}, "email": {"new@example.test"}, "administrator": {"true"},
 	}).AssertForbidden()
-	client.Post("/users", url.Values{
+	client.Post("/admin/users", url.Values{
 		"name": {"New User"}, "email": {"new@example.test"}, "administrator": {"true"},
 	}).AssertRedirect("/login")
 	ordinaryClient := client.ActingAs(&ordinary)
-	ordinaryClient.Put("/users/"+strconv.FormatInt(admin.ID, 10), url.Values{
+	ordinaryClient.Put("/admin/users/"+strconv.FormatInt(admin.ID, 10), url.Values{
 		"name": {admin.Name}, "email": {admin.Email}, "administrator": {"false"}, "disabled": {"true"},
 	}).AssertForbidden()
-	ordinaryClient.Delete("/users/" + strconv.FormatInt(admin.ID, 10)).AssertForbidden()
-	ordinaryClient.Post("/users/"+strconv.FormatInt(admin.ID, 10)+"/invitations", url.Values{}).AssertForbidden()
+	ordinaryClient.Delete("/admin/users/" + strconv.FormatInt(admin.ID, 10)).AssertForbidden()
+	ordinaryClient.Post("/admin/users/"+strconv.FormatInt(admin.ID, 10)+"/invitations", url.Values{}).AssertForbidden()
 	client.AssertDatabaseMissing("users", db.Values{"email": "new@example.test"})
 
 	adminClient := client.ActingAs(&admin)
-	adminClient.From("/users").Post("/users", url.Values{
+	adminClient.From("/admin/users").Post("/admin/users", url.Values{
 		"name": {"New User"}, "email": {"new@example.test"}, "administrator": {"false"},
-	}).AssertRedirectContains("/users?created=").AssertOK().AssertSee("New User")
+	}).AssertRedirectContains("/admin/users?created=").AssertOK().AssertSee("New User")
 
 	client.AssertDatabaseHas("users", db.Values{
 		"name": "New User", "email": "new@example.test", "administrator": false, "disabled": false,
@@ -94,18 +94,18 @@ func TestConcurrentAdministrationCannotRemoveEveryEnabledAdministrator(t *testin
 }
 
 func changeAdministrator(client *laraveltest.Client, target *models.User, operation string) {
-	path := "/users/" + strconv.FormatInt(target.ID, 10)
+	path := "/admin/users/" + strconv.FormatInt(target.ID, 10)
 	switch operation {
 	case "demote":
-		client.From("/users").Put(path, url.Values{
+		client.From("/admin/users").Put(path, url.Values{
 			"name": {target.Name}, "email": {target.Email}, "administrator": {"false"}, "disabled": {"false"},
 		})
 	case "disable":
-		client.From("/users").Put(path, url.Values{
+		client.From("/admin/users").Put(path, url.Values{
 			"name": {target.Name}, "email": {target.Email}, "administrator": {"true"}, "disabled": {"true"},
 		})
 	case "delete":
-		client.From("/users").Delete(path)
+		client.From("/admin/users").Delete(path)
 	}
 }
 
@@ -115,14 +115,14 @@ func TestEnrollmentInvitationsAreOneTimeAndRotateUnusedLinks(t *testing.T) {
 	user := client.Create(factories.User)
 	adminClient := client.ActingAs(&admin)
 
-	adminClient.Get("/users").
+	adminClient.Get("/admin/users").
 		AssertOK().
 		AssertInertia("Users/Index").
 		AssertPropMissing("users.0.password").
 		AssertPropMissing("users.0.opaque_record")
 
-	adminClient.From("/users").Post("/users/"+strconv.FormatInt(user.ID, 10)+"/invitations", url.Values{}).
-		AssertRedirect("/users").AssertOK()
+	adminClient.From("/admin/users").Post("/admin/users/"+strconv.FormatInt(user.ID, 10)+"/invitations", url.Values{}).
+		AssertRedirect("/admin/users").AssertOK()
 	invitations, err := model.Query[models.EnrollmentInvitation]().
 		WhereEq("user_id", user.ID).Get(client.Context())
 	if err != nil {
@@ -132,8 +132,8 @@ func TestEnrollmentInvitationsAreOneTimeAndRotateUnusedLinks(t *testing.T) {
 		t.Fatalf("first invitation should remain usable until replaced: %+v", invitations)
 	}
 
-	adminClient.From("/users").Post("/users/"+strconv.FormatInt(user.ID, 10)+"/invitations", url.Values{}).
-		AssertRedirect("/users").AssertOK()
+	adminClient.From("/admin/users").Post("/admin/users/"+strconv.FormatInt(user.ID, 10)+"/invitations", url.Values{}).
+		AssertRedirect("/admin/users").AssertOK()
 	invitations, err = model.Query[models.EnrollmentInvitation]().
 		WhereEq("user_id", user.ID).Get(client.Context())
 	if err != nil {
@@ -162,8 +162,8 @@ func TestDisabledUsersCannotReceiveEnrollmentInvitations(t *testing.T) {
 	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 	user := client.Create(factories.User, func(user *models.User) { user.Disabled = true })
 
-	client.ActingAs(&admin).From("/users").
-		Post("/users/"+strconv.FormatInt(user.ID, 10)+"/invitations", url.Values{}).
+	client.ActingAs(&admin).From("/admin/users").
+		Post("/admin/users/"+strconv.FormatInt(user.ID, 10)+"/invitations", url.Values{}).
 		AssertRedirectBackWithErrors("general")
 
 	client.AssertDatabaseCount("enrollment_invitations", 0)
@@ -177,12 +177,12 @@ func TestUserAdministrationProtectsLastEnabledAdministrator(t *testing.T) {
 	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 	adminClient := client.ActingAs(&admin)
 
-	adminClient.From("/users").Put("/users/"+strconv.FormatInt(admin.ID, 10), url.Values{
+	adminClient.From("/admin/users").Put("/admin/users/"+strconv.FormatInt(admin.ID, 10), url.Values{
 		"name": {admin.Name}, "email": {admin.Email}, "administrator": {"true"}, "disabled": {"true"},
 	}).AssertRedirectBackWithErrors("general")
 	client.AssertDatabaseHas("users", db.Values{"id": admin.ID, "disabled": false, "administrator": true})
 
-	adminClient.From("/users").Delete("/users/" + strconv.FormatInt(admin.ID, 10)).
+	adminClient.From("/admin/users").Delete("/admin/users/" + strconv.FormatInt(admin.ID, 10)).
 		AssertRedirectBack()
 	client.AssertModelExists(&admin)
 	client.AssertDatabaseHas("security_audit_events", db.Values{
@@ -200,9 +200,9 @@ func TestUserEmailChangesKeepAuditTargetIdentifiable(t *testing.T) {
 	user := client.Create(factories.User)
 	newEmail := "renamed@example.test"
 
-	client.ActingAs(&admin).From("/users").Put("/users/"+strconv.FormatInt(user.ID, 10), url.Values{
+	client.ActingAs(&admin).From("/admin/users").Put("/admin/users/"+strconv.FormatInt(user.ID, 10), url.Values{
 		"name": {user.Name}, "email": {newEmail}, "administrator": {"false"}, "disabled": {"false"},
-	}).AssertRedirect("/users").AssertOK()
+	}).AssertRedirect("/admin/users").AssertOK()
 
 	client.AssertDatabaseHas("users", db.Values{"id": user.ID, "email": newEmail})
 	client.AssertDatabaseHas("security_audit_events", db.Values{

@@ -91,5 +91,5 @@ func UpdateAuthorizationRules(r *web.Request) *web.Response {
 		}
 		return web.Fail(err)
 	}
-	return web.Redirect(fmt.Sprintf("/users/%d/authorization-rules", user.ID))
+	return web.Redirect(fmt.Sprintf("/admin/users/%d/rules", user.ID))
 }

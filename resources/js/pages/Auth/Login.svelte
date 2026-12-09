@@ -17,7 +17,7 @@
         try {
             await opaque.ready;
             const ke1 = opaque.client.startLogin({ password });
-            const challenge = await fetch('/login-requests', {
+            const challenge = await fetch('/login/begin', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-XSRF-TOKEN': csrfToken() },
                 body: JSON.stringify({ email, value: ke1.startLoginRequest }),
@@ -33,7 +33,7 @@
             if (!ke3) throw new Error('Unable to sign in. Check your credentials and try again.');
             form.tx = response.tx;
             form.value = ke3.finishLoginRequest;
-            form.post('/login', { onError: () => { error = 'Unable to sign in. Check your credentials and try again.'; } });
+            form.post('/login/finish', { onError: () => { error = 'Unable to sign in. Check your credentials and try again.'; } });
         } catch {
             error = 'Unable to sign in. Check your credentials and try again.';
         } finally {
