@@ -102,6 +102,13 @@ try {
     assert.equal(await page.getByRole('status').innerText(), 'Signed in successfully.');
     await page.locator('header').getByText('Administrator').waitFor();
     assert.equal(await page.getByRole('link', { name: 'Security audit', exact: true }).count(), 1);
+    assert.equal((await page.goto(`${origin}/repositories`))?.status(), 403, 'administrator needs catalog permission');
+    assert.equal(
+        (await page.goto(`${origin}/repositories/private/browser`))?.status(),
+        404,
+        'administrator cannot discover repository content without pull permission',
+    );
+    await page.goto(`${origin}/dashboard`);
 
     await page.getByRole('link', { name: 'Anonymous access', exact: true }).click();
     await page.getByRole('heading', { name: 'Anonymous access policy' }).waitFor();

@@ -1,13 +1,18 @@
 package feature_test
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,6 +163,7 @@ func TestRegistryPushesProjectDigestTagsAndPlatformRelationships(t *testing.T) {
 		AssertProp("repository.name", "browse-fixture").
 		AssertProp("tags.0.digest", replacementDigest)
 	page.AssertSee("linux/amd64").AssertSee("linux/arm64")
+	runRepositoryBrowser(t, p, firstDigest, replacementDigest, digestOnlyDigest)
 
 	if err := schema.Drop(p.clock.Context(), "registry_tags"); err != nil {
 		t.Fatal(err)
@@ -166,6 +172,71 @@ func TestRegistryPushesProjectDigestTagsAndPlatformRelationships(t *testing.T) {
 	response.Body.Close()
 	response = push(http.MethodGet, "/v2/browse-fixture/manifests/"+replacementDigest, "", nil, http.StatusOK)
 	response.Body.Close()
+}
+
+func runRepositoryBrowser(t *testing.T, p *httpsApplication, oldDigest, replacementDigest, digestOnly string) {
+	t.Helper()
+	invitation := p.clock.Command("admin:bootstrap --email=repository-browser@example.test").
+		AssertSuccessful().Stdout
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	command := exec.CommandContext(ctx, "bun", "tests/browser/repositories.ts")
+	command.Dir = "../.."
+	command.Env = append(os.Environ(),
+		"TEST_ORIGIN="+p.origin,
+		"TEST_INVITATION="+strings.TrimSpace(invitation),
+		"TEST_OLD_DIGEST="+oldDigest,
+		"TEST_REPLACEMENT_DIGEST="+replacementDigest,
+		"TEST_DIGEST_ONLY="+digestOnly,
+	)
+	stdin, err := command.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := command.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	command.Stderr = &stderr
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	scanner := bufio.NewScanner(stdout)
+	if !scanner.Scan() || scanner.Text() != "ACCOUNT_READY" {
+		_ = command.Process.Kill()
+		t.Fatalf("browser account enrollment: %v\n%s", scanner.Err(), stderr.String())
+	}
+
+	database := openRegistryFixture(t, p.databasePath)
+	user, err := model.Query[models.User]().WhereEq("email", "repository-browser@example.test").
+		First(database.Context(t.Context()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for position, rule := range []models.UserAuthorizationRule{
+		{UserID: user.ID, Position: 0, Expression: `resource_type == "registry" && resource_name == "catalog"`, Actions: `["*"]`},
+		{UserID: user.ID, Position: 1, Expression: `resource_type == "repository" && resource_name == "browse-fixture"`, Actions: `["pull"]`},
+	} {
+		rule.Position = position
+		if err := model.Create(database.Context(t.Context()), &rule); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := io.WriteString(stdin, "continue\n"); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	for scanner.Scan() {
+		output.WriteString(scanner.Text() + "\n")
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err := command.Wait(); err != nil {
+		t.Fatalf("repository browser journey: %v\n%s%s", err, output.String(), stderr.String())
+	}
+	t.Log(output.String())
 }
 
 func issueBrowseBearer(t *testing.T, p *httpsApplication, id, secret string) string {

@@ -1,12 +1,13 @@
 package repositories
 
 import (
+	"go.laravel.com/auth"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
 	"app/models"
-	"app/registry"
+	"app/policies"
 )
 
 type RepositorySummary struct {
@@ -29,13 +30,8 @@ type ManifestSummary struct {
 }
 
 func Index(r *web.Request) *web.Response {
-	user := models.CurrentUser(r)
-	allowed, err := registry.AccountAllows(r, user, registry.Resource{Type: "registry", Name: "catalog"}, "*")
-	if err != nil {
+	if err := auth.Authorize(r, policies.DiscoverRepositories()); err != nil {
 		return web.Fail(err)
-	}
-	if !allowed {
-		return web.Abort(403)
 	}
 	rows, err := model.Query[models.RegistryRepository]().WhereNull("deleted_at").OrderBy("name").Get(r)
 	if err != nil {
@@ -43,7 +39,7 @@ func Index(r *web.Request) *web.Response {
 	}
 	repositories := make([]RepositorySummary, 0, len(rows))
 	for _, row := range rows {
-		allowed, err := registry.AccountAllows(r, user, registry.Resource{Type: "repository", Name: row.Name}, "pull")
+		allowed, err := auth.Can(r, policies.ViewRepository(row.Name))
 		if err != nil {
 			return web.Fail(err)
 		}
@@ -55,17 +51,12 @@ func Index(r *web.Request) *web.Response {
 }
 
 func Show(r *web.Request) *web.Response {
-	user := models.CurrentUser(r)
 	name := r.PathValue("repository")
 	if name == "" {
 		return web.Abort(404)
 	}
-	allowed, err := registry.AccountAllows(r, user, registry.Resource{Type: "repository", Name: name}, "pull")
-	if err != nil {
+	if err := auth.Authorize(r, policies.ViewRepository(name)); err != nil {
 		return web.Fail(err)
-	}
-	if !allowed {
-		return web.Abort(404)
 	}
 	repository, err := model.Query[models.RegistryRepository]().WhereEq("name", name).WhereNull("deleted_at").First(r)
 	if err != nil {
