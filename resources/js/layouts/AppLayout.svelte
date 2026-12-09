@@ -35,6 +35,7 @@
                     {#if page.props.auth.user.administrator}
                         <Link href="/admin/users" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Users</Link>
                         <Link href="/admin/groups" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Groups</Link>
+                        <Link href="/admin/maintenance" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Maintenance</Link>
                         <Link href="/admin/anonymous-access" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Anonymous access</Link>
                         <Link href="/admin/audit" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Security audit</Link>
                         <Link href="/admin/maintenance" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Maintenance</Link>

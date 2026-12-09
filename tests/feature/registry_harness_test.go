@@ -229,6 +229,19 @@ func (p *registryProcess) stop() {
 	p.command = nil
 }
 
+func (p *registryProcess) interrupt() {
+	p.t.Helper()
+	if p.command == nil {
+		return
+	}
+	if err := p.command.Process.Kill(); err != nil {
+		p.t.Fatal(err)
+	}
+	<-p.done
+	_ = p.log.Close()
+	p.command = nil
+}
+
 func (p *registryProcess) reload() {
 	p.t.Helper()
 	ctx, cancel := context.WithTimeout(p.t.Context(), 15*time.Second)

@@ -19,4 +19,5 @@ var All = []db.Migration{
 	{Name: "2026_12_08_000002_add_account_recovery", Run: addAccountRecovery},
 	{Name: "2026_12_09_000001_create_anonymous_registry_policies", Run: createAnonymousRegistryPolicies},
 	{Name: "2026_12_09_000002_create_registry_browsing_projection", Run: createRegistryBrowsingProjection},
+	{Name: "2026_12_09_000003_create_registry_maintenance", Run: createRegistryMaintenance},
 }
