@@ -68,7 +68,7 @@ try {
     const paused = page.waitForResponse(
         (response) =>
             response.request().method() === 'POST' &&
-            new URL(response.url()).pathname === `/personal-access-tokens/${id}/pause`,
+            new URL(response.url()).pathname === `/profile/tokens/${id}/pause`,
     );
     await automation.getByRole('button', { name: 'Pause browser automation', exact: true }).click();
     assert.equal((await paused).status(), 200, 'pause updates the PAT');
@@ -80,7 +80,7 @@ try {
     const resumed = page.waitForResponse(
         (response) =>
             response.request().method() === 'POST' &&
-            new URL(response.url()).pathname === `/personal-access-tokens/${id}/resume`,
+            new URL(response.url()).pathname === `/profile/tokens/${id}/resume`,
     );
     await automation.getByRole('button', { name: 'Resume browser automation', exact: true }).click();
     assert.equal((await resumed).status(), 200, 'freshly confirmed owner resumes the PAT');
@@ -117,12 +117,11 @@ try {
     page.once('dialog', (dialog) => dialog.accept());
     const revoked = page.waitForResponse(
         (response) =>
-            response.request().method() === 'DELETE' &&
-            new URL(response.url()).pathname === `/personal-access-tokens/${id}`,
+            response.request().method() === 'DELETE' && new URL(response.url()).pathname === `/profile/tokens/${id}`,
     );
     await page.getByRole('button', { name: 'Revoke browser automation', exact: true }).click();
     assert.ok((await revoked).status() < 400, 'revocation completes before checking persisted state');
-    const inspected = await page.request.get(`${origin}/personal-access-tokens/${id}`, {
+    const inspected = await page.request.get(`${origin}/profile/tokens/${id}`, {
         headers: { Accept: 'application/json' },
     });
     assert.equal(inspected.status(), 200);
@@ -131,7 +130,7 @@ try {
         headers: { Authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}` },
     });
     assert.equal(registry.status(), 401, 'revoked PAT cannot obtain registry credentials');
-    await page.goto(`${origin}/users`);
+    await page.goto(`${origin}/admin/users`);
     const userForm = page.locator('form').first();
     await userForm.getByLabel('Name').fill('PAT owner');
     await userForm.getByLabel('Email').fill('owner@example.test');
@@ -151,12 +150,12 @@ try {
     await ownerPage.waitForURL('**/dashboard');
     await ownerPage.getByRole('link', { name: 'Personal access tokens', exact: true }).click();
     assert.equal(await ownerPage.getByRole('button', { name: 'Inspect browser automation', exact: true }).count(), 0);
-    const crossOwner = await ownerPage.request.get(`${origin}/personal-access-tokens/${id}`, {
+    const crossOwner = await ownerPage.request.get(`${origin}/profile/tokens/${id}`, {
         headers: { Accept: 'application/json' },
     });
     assert.equal(crossOwner.status(), 404, 'ordinary owner cannot inspect another account token');
     const csrf = (await ownerPage.context().cookies()).find((cookie) => cookie.name === 'XSRF-TOKEN')!;
-    const crossRevoke = await ownerPage.request.delete(`${origin}/personal-access-tokens/${id}`, {
+    const crossRevoke = await ownerPage.request.delete(`${origin}/profile/tokens/${id}`, {
         headers: { Accept: 'application/json', 'X-XSRF-TOKEN': decodeURIComponent(csrf.value) },
     });
     assert.equal(crossRevoke.status(), 404, 'ordinary owner cannot revoke another account token');
@@ -177,8 +176,7 @@ try {
     await ownerPage.getByLabel('CEL expression').nth(0).fill('resource_type ==');
     await ownerPage.getByLabel('Actions', { exact: true }).nth(0).fill('pull');
     const invalidRestriction = ownerPage.waitForResponse(
-        (response) =>
-            response.request().method() === 'POST' && new URL(response.url()).pathname === '/personal-access-tokens',
+        (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/profile/tokens',
     );
     await ownerPage.getByRole('button', { name: 'Create token', exact: true }).click();
     assert.equal((await invalidRestriction).status(), 422, 'server validates CEL restrictions from the form');
@@ -209,8 +207,7 @@ try {
     assert.equal(await ownerPage.getByLabel('Actions', { exact: true }).nth(0).inputValue(), 'pull\npush\ndelete');
     await ownerPage.getByRole('button', { name: 'Move rule 1 down', exact: true }).click();
     const restrictedCreated = ownerPage.waitForResponse(
-        (response) =>
-            response.request().method() === 'POST' && new URL(response.url()).pathname === '/personal-access-tokens',
+        (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === '/profile/tokens',
     );
     await ownerPage.getByRole('button', { name: 'Create token', exact: true }).click();
     assert.equal((await restrictedCreated).status(), 201, 'valid ordered restrictions create a token');
@@ -224,7 +221,7 @@ try {
     await restrictionList.waitFor();
     assert.match(await restrictionList.innerText(), /team\/private/);
     assert.match(await restrictionList.innerText(), /pull[\s\S]*push[\s\S]*delete/);
-    const savedRestrictions = await ownerPage.request.get(`${origin}/personal-access-tokens/${restrictedID}`, {
+    const savedRestrictions = await ownerPage.request.get(`${origin}/profile/tokens/${restrictedID}`, {
         headers: { Accept: 'application/json' },
     });
     assert.equal(savedRestrictions.status(), 200);
@@ -245,7 +242,7 @@ try {
         },
     );
     assert.equal(escalation.status(), 401, 'broad PAT restrictions cannot grant an ordinary owner account authority');
-    const adminInspection = await page.request.get(`${origin}/personal-access-tokens/${restrictedID}`, {
+    const adminInspection = await page.request.get(`${origin}/profile/tokens/${restrictedID}`, {
         headers: { Accept: 'application/json' },
     });
     assert.equal(adminInspection.status(), 404, 'administrators cannot inspect another owner token');

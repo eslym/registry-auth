@@ -104,7 +104,7 @@ func Store(r *web.Request) *web.Response {
 	}
 	r.Session().Flash("invitation_url", enrollmentURL(services.From(r).RegistryConfig.ExternalURL, token))
 	inertia.Flash(r, "notification", "User created. Copy the enrollment invitation before leaving this page.")
-	return web.Redirect("/users?created=" + url.QueryEscape(fmt.Sprint(created.ID)))
+	return web.Redirect("/admin/users?created=" + url.QueryEscape(fmt.Sprint(created.ID)))
 }
 
 type UpdateUser struct {
@@ -187,7 +187,7 @@ func Update(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	inertia.Flash(r, "notification", "User updated.")
-	return web.Redirect("/users")
+	return web.Redirect("/admin/users")
 }
 
 func Destroy(r *web.Request) *web.Response {
@@ -236,7 +236,7 @@ func Destroy(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	inertia.Flash(r, "notification", "User deleted.")
-	return web.Redirect("/users")
+	return web.Redirect("/admin/users")
 }
 
 func authorize(r *web.Request) (*models.User, *web.Response) {

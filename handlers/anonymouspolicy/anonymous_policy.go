@@ -83,7 +83,7 @@ func Update(r *web.Request) *web.Response {
 		}
 		return web.Fail(err)
 	}
-	return web.Redirect("/anonymous-policy")
+	return web.Redirect("/admin/anonymous-access")
 }
 
 type PreviewInput struct {

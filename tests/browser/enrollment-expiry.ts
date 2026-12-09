@@ -12,7 +12,7 @@ try {
     const invitation = process.env.TEST_INVITATION!;
     const password = 'correct horse registry staple';
     const start = opaque.client.startRegistration({ password });
-    const response = await browser.post('/enrollment-requests', {
+    const response = await browser.post('/enroll/begin', {
         data: { invitation, value: start.registrationRequest },
         headers,
     });
@@ -30,7 +30,7 @@ try {
     console.log('PREPARED');
     await ready;
 
-    const enrolled = await browser.post('/enroll', {
+    const enrolled = await browser.post('/enroll/finish', {
         data: { invitation, value: finish.registrationRecord },
         headers,
     });

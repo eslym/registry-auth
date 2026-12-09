@@ -32,14 +32,14 @@ func TestBrowserAuthenticationResponsesAreNotStored(t *testing.T) {
 	client.WithHeader("X-Inertia", "true").WithHeader("X-Inertia-Version", version).Get("/enroll").
 		AssertHeader("Cache-Control", "no-store").
 		AssertHeader("Referrer-Policy", "no-referrer")
-	loginResponse := client.Post("/login", url.Values{})
+	loginResponse := client.Post("/login/finish", url.Values{})
 	if len(loginResponse.Redirects) == 0 {
 		t.Fatal("expected the invalid login response to redirect back to the login form")
 	}
 	loginResponse.Redirects[0].
 		AssertHeader("Cache-Control", "no-store").
 		AssertHeader("Referrer-Policy", "no-referrer")
-	client.PostJSON("/login-requests", map[string]string{"email": "admin@example.test", "value": "invalid"}).
+	client.PostJSON("/login/begin", map[string]string{"email": "admin@example.test", "value": "invalid"}).
 		AssertHeader("Cache-Control", "no-store").
 		AssertHeader("Referrer-Policy", "no-referrer")
 	user := client.Create(factories.User)

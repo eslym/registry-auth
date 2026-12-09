@@ -26,7 +26,7 @@ func TestOpaqueSetupGenerationIsExplicitAndRefusesConfiguredKey(t *testing.T) {
 func TestOpaqueProtocolRejectsMissingOrMalformedSetupWithoutEcho(t *testing.T) {
 	for _, key := range []string{"", "not-the-key"} {
 		client := tests.New(t, laraveltest.Env(map[string]string{"AUTH_OPAQUE_SERVER_SETUP": key}))
-		response := client.PostJSON("/login-requests", map[string]string{
+		response := client.PostJSON("/login/begin", map[string]string{
 			"email": "admin@example.test",
 			"value": "invalid",
 		})

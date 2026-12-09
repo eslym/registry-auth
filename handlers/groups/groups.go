@@ -126,7 +126,7 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return rejectAudit(r, actor, "groups", "groups.created", err)
 	}
-	return web.Redirect("/groups")
+	return web.Redirect("/admin/groups")
 }
 
 func Update(r *web.Request) *web.Response {
@@ -152,7 +152,7 @@ func Update(r *web.Request) *web.Response {
 	if err != nil {
 		return rejectAudit(r, actor, fmt.Sprint(group.ID), "groups.updated", err)
 	}
-	return web.Redirect("/groups")
+	return web.Redirect("/admin/groups")
 }
 
 func Destroy(r *web.Request) *web.Response {
@@ -173,7 +173,7 @@ func Destroy(r *web.Request) *web.Response {
 	if err != nil {
 		return rejectAudit(r, actor, fmt.Sprint(group.ID), "groups.deleted", err)
 	}
-	return web.Redirect("/groups")
+	return web.Redirect("/admin/groups")
 }
 
 func UpdateAuthorizationRules(r *web.Request) *web.Response {
@@ -214,7 +214,7 @@ func UpdateAuthorizationRules(r *web.Request) *web.Response {
 	if err != nil {
 		return rejectAudit(r, actor, fmt.Sprint(group.ID), "group_authorization_rules.updated", err)
 	}
-	return web.Redirect("/groups")
+	return web.Redirect("/admin/groups")
 }
 
 func PreviewAuthorizationRules(r *web.Request) *web.Response {
@@ -306,7 +306,7 @@ func UpdateUserMemberships(r *web.Request) *web.Response {
 	if err != nil {
 		return rejectAudit(r, actor, fmt.Sprint(user.ID), "group_memberships.updated", err)
 	}
-	return web.Redirect("/groups")
+	return web.Redirect("/admin/groups")
 }
 
 func rejectAudit(r *web.Request, actor *models.User, target, event string, cause error) *web.Response {

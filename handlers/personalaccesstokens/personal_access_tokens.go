@@ -218,7 +218,7 @@ func Destroy(r *web.Request) *web.Response {
 		}
 		return web.Fail(err)
 	}
-	return web.Redirect("/personal-access-tokens")
+	return web.Redirect("/profile/tokens")
 }
 
 func Pause(r *web.Request) *web.Response {
@@ -258,7 +258,7 @@ func Pause(r *web.Request) *web.Response {
 
 func lifecycleResponse(r *web.Request, id string) *web.Response {
 	if !r.ExpectsJSON() {
-		return web.Redirect("/personal-access-tokens")
+		return web.Redirect("/profile/tokens")
 	}
 	token, err := model.Find[models.RegistryPersonalAccessToken](r, id)
 	if err != nil {

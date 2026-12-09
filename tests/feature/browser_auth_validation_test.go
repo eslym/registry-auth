@@ -15,7 +15,7 @@ import (
 func TestLoginRequestValidatesEmailAndProtocolMessage(t *testing.T) {
 	client := tests.New(t)
 
-	client.PostJSON("/login-requests", map[string]string{
+	client.PostJSON("/login/begin", map[string]string{
 		"email": "not-an-email",
 	}).AssertStatus(422).
 		AssertJSONPath("errors.email", []string{"The email field must be a valid email address."}).

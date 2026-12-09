@@ -16,14 +16,14 @@ async function post(path: string, data: object) {
 const password = 'correct horse registry staple';
 const keyStretching = { 'argon2id-custom': { iterations: 1, memory: 65536, parallelism: 4 } } as const;
 const invitation = new URL(process.env.TEST_INVITATION!).hash.slice(1);
-const replay = await post('/enrollment-requests', { invitation, value: 'not-an-opaque-message' });
+const replay = await post('/enroll/begin', { invitation, value: 'not-an-opaque-message' });
 assert.equal(replay.status(), 422, 'a completed enrollment invitation cannot be replayed');
-const malformed = await post('/login-requests', { email: 'admin@example.test', value: 'not-an-opaque-message' });
+const malformed = await post('/login/begin', { email: 'admin@example.test', value: 'not-an-opaque-message' });
 assert.equal(malformed.status(), 422, 'protocol failures must be rejected');
 
 const wrongPassword = 'incorrect password';
 const wrong = opaque.client.startLogin({ password: wrongPassword });
-const wrongChallenge = await post('/login-requests', { email: 'admin@example.test', value: wrong.startLoginRequest });
+const wrongChallenge = await post('/login/begin', { email: 'admin@example.test', value: wrong.startLoginRequest });
 assert.equal(wrongChallenge.status(), 200, 'login responses do not reveal account/password validity');
 const wrongLogin = await wrongChallenge.json();
 assert.ok(
@@ -37,7 +37,7 @@ assert.ok(
 );
 
 const ke1 = opaque.client.startLogin({ password });
-const ke2 = await post('/login-requests', { email: 'admin@example.test', value: ke1.startLoginRequest });
+const ke2 = await post('/login/begin', { email: 'admin@example.test', value: ke1.startLoginRequest });
 assert.equal(ke2.status(), 200, await ke2.text());
 const login = await ke2.json();
 const ke3 = opaque.client.finishLogin({
@@ -49,7 +49,7 @@ const ke3 = opaque.client.finishLogin({
 if (!ke3) {
     throw new Error('Serenity must authenticate Go KE2');
 }
-const loggedIn = await post('/login', { tx: login.tx, value: ke3.finishLoginRequest });
+const loggedIn = await post('/login/finish', { tx: login.tx, value: ke3.finishLoginRequest });
 assert.equal(loggedIn.status(), 200, await loggedIn.text());
 console.log(
     'PASS Serenity 1.1.0 KE3 verification and incorrect-credential/protocol rejection against Bytemare v0.18.0',

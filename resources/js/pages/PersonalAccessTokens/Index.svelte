@@ -64,7 +64,7 @@
         try {
             await opaque.ready;
             const start = opaque.client.startLogin({ password });
-            const challenge = await fetch('/credential-confirmation-requests', {
+            const challenge = await fetch('/profile/password/confirm/begin', {
                 method: 'POST', headers: headers(), body: JSON.stringify({ value: start.startLoginRequest }),
             });
             if (!challenge.ok) throw new Error();
@@ -73,7 +73,7 @@
                 password, clientLoginState: start.clientLoginState, loginResponse: response.value, keyStretching,
             });
             if (!finish) throw new Error();
-            const confirmation = await fetch('/credential-confirmation', {
+            const confirmation = await fetch('/profile/password/confirm/finish', {
                 method: 'POST', headers: headers(), body: JSON.stringify({ tx: response.tx, value: finish.finishLoginRequest }),
             });
             if (!confirmation.ok) throw new Error();
@@ -94,7 +94,7 @@
         error = '';
         errors = {};
         try {
-            const response = await fetch('/personal-access-tokens', {
+            const response = await fetch('/profile/tokens', {
                 method: 'POST', headers: headers(),
                 body: JSON.stringify({ name, expires_at: new Date(expiry).toISOString(), mode, rules: mode === 'restricted' ? rules : [] }),
             });
@@ -133,7 +133,7 @@
         inspected = null;
         error = '';
         try {
-            const response = await fetch(`/personal-access-tokens/${encodeURIComponent(token.id)}`, { headers: headers() });
+            const response = await fetch(`/profile/tokens/${encodeURIComponent(token.id)}`, { headers: headers() });
             if (!response.ok) throw new Error();
             inspected = await response.json();
         } catch {
@@ -145,7 +145,7 @@
 
     function revoke(token: Token) {
         if (!confirm(`Revoke “${token.name}” permanently? If its secret may have been stolen, revoke it and create a replacement. Revocation cannot be undone.`)) return;
-        revokeForm.delete(`/personal-access-tokens/${encodeURIComponent(token.id)}`, {
+        revokeForm.delete(`/profile/tokens/${encodeURIComponent(token.id)}`, {
             onSuccess: () => {
                 added = added.filter((item) => item.id !== token.id);
                 if (inspected?.id === token.id) inspected = null;
@@ -165,7 +165,7 @@
         lifecycleAction = token.id;
         error = '';
         try {
-            const response = await fetch(`/personal-access-tokens/${encodeURIComponent(token.id)}/${action}`, {
+            const response = await fetch(`/profile/tokens/${encodeURIComponent(token.id)}/${action}`, {
                 method: 'POST', headers: headers(), body: JSON.stringify({}),
             });
             if (response.status === 403 && action === 'resume') {

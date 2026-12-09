@@ -30,13 +30,13 @@
                 <nav aria-label="Main navigation" class="flex items-center gap-3 text-sm">
                     <Link href="/dashboard" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Home</Link>
                     <Link href="/repositories" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Repositories</Link>
-                    <Link href="/personal-access-tokens" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Personal access tokens</Link>
+                    <Link href="/profile/tokens" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Personal access tokens</Link>
                     <Link href="/profile/password" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Change password</Link>
                     {#if page.props.auth.user.administrator}
-                        <Link href="/users" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Users</Link>
-                        <Link href="/groups" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Groups</Link>
-                        <Link href="/anonymous-policy" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Anonymous access</Link>
-                        <Link href="/audit" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Security audit</Link>
+                        <Link href="/admin/users" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Users</Link>
+                        <Link href="/admin/groups" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Groups</Link>
+                        <Link href="/admin/anonymous-access" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Anonymous access</Link>
+                        <Link href="/admin/audit" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Security audit</Link>
                     {/if}
                     <span class="hidden text-slate-600 sm:inline dark:text-slate-300">{page.props.auth.user.name}</span>
                     <button type="button" onclick={toggleTheme} aria-label={dark ? 'Use light theme' : 'Use dark theme'} class="rounded-md border border-slate-300 px-3 py-1.5 hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-800">

@@ -76,5 +76,5 @@ func Invite(r *web.Request) *web.Response {
 	}
 	r.Session().Flash("invitation_url", strings.TrimRight(service.RegistryConfig.ExternalURL, "/")+"/enroll#"+token)
 	inertia.Flash(r, "notification", "Enrollment invitation issued. Copy it before leaving this page.")
-	return web.Redirect("/users")
+	return web.Redirect("/admin/users")
 }

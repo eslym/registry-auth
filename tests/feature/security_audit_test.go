@@ -27,9 +27,9 @@ func TestOnlyAdministratorsCanInspectSecretFreeSecurityAuditHistory(t *testing.T
 		}
 	}
 
-	client.Get("/audit").AssertRedirect("/login")
-	client.ActingAs(&ordinary).Get("/audit").AssertForbidden()
-	client.ActingAs(&admin).Get("/audit").
+	client.Get("/admin/audit").AssertRedirect("/login")
+	client.ActingAs(&ordinary).Get("/admin/audit").AssertForbidden()
+	client.ActingAs(&admin).Get("/admin/audit").
 		AssertOK().
 		AssertInertia("Audit/Index").
 		AssertProp("events.0.actor", "browser").
@@ -56,13 +56,13 @@ func TestAdministratorsCanPageThroughAuditHistory(t *testing.T) {
 		}
 	}
 
-	firstPage := client.ActingAs(&admin).Get("/audit").AssertOK().AssertInertia("Audit/Index")
+	firstPage := client.ActingAs(&admin).Get("/admin/audit").AssertOK().AssertInertia("Audit/Index")
 	firstPage.AssertProp("events.0.target", "target-51")
 	if firstPage.Prop[string]("nextURL") == "" {
 		t.Fatal("the first audit page should link to older events")
 	}
 
-	secondPage := client.ActingAs(&admin).Get("/audit?page=2").AssertOK().AssertInertia("Audit/Index")
+	secondPage := client.ActingAs(&admin).Get("/admin/audit?page=2").AssertOK().AssertInertia("Audit/Index")
 	secondPage.AssertProp("events.0.target", "target-01")
 	if secondPage.Prop[string]("previousURL") == "" || secondPage.Prop[string]("nextURL") != "" {
 		t.Fatal("the last audit page should link back but not forward")
@@ -73,15 +73,15 @@ func TestAuditHistoryDoesNotExposeEnrollmentInvitation(t *testing.T) {
 	client := tests.New(t)
 	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 
-	response := client.ActingAs(&admin).From("/users").Post("/users", url.Values{
+	response := client.ActingAs(&admin).From("/admin/users").Post("/admin/users", url.Values{
 		"name": {"Invited account"}, "email": {"invited@example.test"},
-	}).AssertRedirectContains("/users?created=")
+	}).AssertRedirectContains("/admin/users?created=")
 	invitation := response.Prop[string]("invitationUrl")
 	if invitation == "" {
 		t.Fatal("expected the invitation to be shown once on the user administration page")
 	}
 
-	page := client.ActingAs(&admin).Get("/audit").AssertOK().AssertInertia("Audit/Index")
+	page := client.ActingAs(&admin).Get("/admin/audit").AssertOK().AssertInertia("Audit/Index")
 	if strings.Contains(page.Body, invitation) || strings.Contains(page.Body, strings.TrimPrefix(invitation, "https://registry.test/enroll#")) {
 		t.Fatal("audit history exposed an enrollment invitation")
 	}

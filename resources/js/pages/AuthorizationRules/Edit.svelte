@@ -20,7 +20,7 @@
 
     function save() {
         form.rules = rules.map((rule) => ({ expression: rule.expression, actions: [...rule.actions] }));
-        form.put(`/users/${user.id}/authorization-rules`);
+        form.put(`/admin/users/${user.id}/rules`);
     }
 
     async function runPreview() {
@@ -28,7 +28,7 @@
         preview = null;
         previewError = '';
         try {
-            const response = await fetch(`/users/${user.id}/authorization-rules/preview`, {
+            const response = await fetch(`/admin/users/${user.id}/rules/preview`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 body: JSON.stringify({ rules, resource_type: resourceType, resource_name: resourceName, credential_kind: credentialKind })
@@ -48,7 +48,7 @@
 <AppLayout>
     <div class="space-y-8">
         <header>
-            <p class="text-sm font-medium text-blue-700">Administration / <Link href="/users" class="underline">Users</Link></p>
+            <p class="text-sm font-medium text-blue-700">Administration / <Link href="/admin/users" class="underline">Users</Link></p>
             <h1 class="mt-1 text-3xl font-semibold tracking-tight">Authorization rules</h1>
             <p class="mt-2 text-sm text-slate-600">For {user.name} · {user.email}. Rules are evaluated from top to bottom; the first match grants exactly its actions. No match or an empty action list denies access.</p>
         </header>

@@ -28,17 +28,17 @@
         try {
             await opaque.ready;
             const ke1 = opaque.client.startLogin({ password: currentPassword });
-            const challenge = await post('/password-change-requests', { value: ke1.startLoginRequest });
+            const passwordChange = await post('/profile/password/begin', { value: ke1.startLoginRequest });
             const ke3 = opaque.client.finishLogin({
                 password: currentPassword,
                 clientLoginState: ke1.clientLoginState,
-                loginResponse: challenge.value,
+                loginResponse: passwordChange.value,
                 keyStretching,
             });
             if (!ke3) throw new Error('verification');
 
             const registrationStart = opaque.client.startRegistration({ password: newPassword });
-            const registrationResponse = await post('/password-change-registration-requests', {
+            const registrationResponse = await post('/profile/password/registration/begin', {
                 value: registrationStart.registrationRequest,
             });
             const registration = opaque.client.finishRegistration({
@@ -47,8 +47,8 @@
                 registrationResponse: registrationResponse.value,
                 keyStretching,
             });
-            await post('/password-change', {
-                tx: challenge.tx,
+            await post('/profile/password/finish', {
+                tx: passwordChange.tx,
                 value: ke3.finishLoginRequest,
                 registration_record: registration.registrationRecord,
             });
