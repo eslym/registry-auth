@@ -32,6 +32,11 @@ Start with `<docs>/documentation.md` for the full table of contents, or open the
 
 ## 2. Code Philosophy & File Organization
 
+Use the repository's [coding standards](../../../CODING-STANDARDS.md) for
+application conventions and [architecture](../../../docs/architecture.md)
+for accepted decisions. Framework examples illustrate APIs, not a competing
+application structure.
+
 Write idiomatic Go guided by Laravel's emphasis on clarity and developer ergonomics:
 
 - Before writing code, check sibling files (nearby handlers, models, tests) and follow the application's established patterns rather than introducing a second way to do the same job.
@@ -51,7 +56,7 @@ Write idiomatic Go guided by Laravel's emphasis on clarity and developer ergonom
 | Thing | Location |
 | --- | --- |
 | Routes & rate limiters | `routes/` (`web.go`, `api.go`, `channels.go`), or `bootstrap/app.go` for global rate limiters |
-| Resource handlers | `handlers/` (one package per resource) |
+| Resource handlers | `handlers/` (one package per cohesive domain) |
 | Reusable HTTP middleware | `middleware/` (alias the import if a file also imports `go.laravel.com/middleware`) |
 | Custom validation rules | Inline with `rule.Func` or in the handler package if used once; `rules/` if reused |
 | Models, policies & factories | `models/` (keep model-specific enums and policies in the model file, or `policies/` if used); `database/factories/` for factories |
@@ -68,7 +73,8 @@ Write idiomatic Go guided by Laravel's emphasis on clarity and developer ergonom
 
 ## 3. Resource-Oriented, Lean Handlers
 
-Organize `handlers/` by resource package, keeping each package focused on standard CRUD actions (whether routes are registered individually or in groups):
+Organize `handlers/` by cohesive domain, grouping related operations in focused
+files. Use standard CRUD actions where they clearly describe the operation:
 
 - `Index` — list resources
 - `Create` — show creation form
@@ -78,22 +84,18 @@ Organize `handlers/` by resource package, keeping each package focused on standa
 - `Update` — validate and update a resource
 - `Destroy` — delete a resource
 
-### Extract Sub-Resources Instead of Custom Verbs
+### Related Operations
 
-When an operation doesn't fit those seven actions, introduce a new resource package under `handlers/` instead of adding custom verbs like `Publish`, `Archive`, or `Resend` to an existing handler package. Follow Go's package naming convention: keep names all-lowercase with no underscores or mixed case, and prefer a shorter domain noun when it is unambiguous across the app (for example, `handlers/exports` when there is only one kind of export):
-
-- Publishing a post → `handlers/publishedposts/publishedposts.go` (`Store`, `Destroy`)
-- Archiving a project → `handlers/projectarchives/projectarchives.go` (`Store`, `Destroy`)
-- Resending an invitation → `handlers/invitationresends/invitationresends.go` (`Store`)
-- Exporting an invoice → `handlers/invoiceexports/invoiceexports.go` (`Store`, `Show`)
-
-Keeping these packages flat under `handlers/` avoids import collisions and aliasing in `routes/web.go`, and keeps every handler package small, predictable, and easy to navigate.
+When CRUD names would collide or obscure a flow, use descriptive names such as
+`StartLogin`, `Invite`, or `PreviewAuthorizationRules` within the existing domain
+package. A new endpoint does not by itself justify a new package. See the
+repository standards for handler boundaries and meaningful domain extraction.
 
 ### Keep Handlers Thin
 
 A handler should read like a short summary of the HTTP exchange:
 
-1. Read typed input from the request: body input via `r.Validate[NewPost]()` or `r.Bind[NewPost]()` (body only; never reads query parameters), query parameters via `r.Query[PostFilters]()` or `r.QueryInto(&filters)` (query string only; there are no untyped `r.Input`/`r.String`/`r.File` helpers), route models via `model.FromRoute[models.Post](r, "post")`, and the signed-in user via `models.CurrentUser(r)`.
+1. Read validated typed input from the request: body input via `r.Validate[NewPost]()` (body only; never reads query parameters), query parameters via the framework's validated query APIs (query string only), route models via `model.FromRoute[models.Post](r, "post")`, and the signed-in user via `models.CurrentUser(r)`. Consult the installed validation/query documentation for exact APIs.
 2. Authorize via policies (`auth.Authorize(r, ...)`).
 3. Perform the action—a model operation, a focused domain function/service via `services.From(r)`, or dispatching a job/event/mail.
 4. Return the response—`inertia.Render(...)`, `web.Redirect(...)`, or `web.JSON(...)`, using `web.Fail(err)` or `web.Abort(status)` on failure.
@@ -146,7 +148,12 @@ func Show(r *web.Request) *web.Response {
 
 ### Action Functions
 
-When a multi-step domain operation is reused across handlers, jobs, or commands—or would make a handler noisy—extract a plain function in `package actions`, grouping related operations by domain file (`actions/posts.go`, `actions/billing.go`). Keeping them in one flat `actions` package avoids package-name collisions with `handlers/<resource>` and local variables like `posts`. Take `context.Context` first and write a direct function rather than wrapping it in an empty struct:
+When an operation supplies substantive shared behavior or encapsulates a
+meaningful invariant or algorithm, extract a plain domain function. Keep
+straightforward request orchestration in its handler rather than adding a
+pass-through action. For shared actions, group related operations by domain
+file, take `context.Context` first, and use a direct function rather than an
+empty wrapper struct:
 
 ```go
 // actions/posts.go
@@ -199,7 +206,7 @@ Keep scheduled task callbacks thin: point the scheduler in `commands/` at a job 
 ## 5. Queries, Security & Framework Idioms
 
 - Eager load relationships when displaying lists, use relationship counts (`WithCount`) instead of loading full relations just to count them, chunk large datasets, and always pair pagination with a deterministic `OrderBy` (including a unique tie-breaker like `id` when needed).
-- Authentication is not authorization, and validation is not authorization—explicitly authorize protected actions via policies (prefer `404` over `403` when cross-tenant isolation shouldn't reveal whether a record exists). Never interpolate untrusted input into raw SQL (always bind parameters and allow-list user-chosen sort columns), and read environment variables in `services.New` / config rather than scattering env reads in handlers.
+- Authentication is not authorization, and validation is not authorization—explicitly authorize protected actions via policies (prefer `404` over `403` when cross-tenant isolation shouldn't reveal whether a record exists). Use framework persistence APIs under the repository standards, and read environment variables in `services.New` / config rather than scattering env reads in handlers.
 - Pass `context.Context` first to functions that do I/O or read the application scope. From handlers, pass `r` (which implements `context.Context`) rather than `*web.Request` into models, queries, and services.
 - Handlers return `*web.Response` and fail with `web.Fail(err)` or `web.Abort(status)`. Code below handlers returns errors wrapped with `fmt.Errorf("...: %w", err)`.
 - Always read the current time via `date.Now(ctx)` (not `time.Now()`) so tests can control time with `client.Travel(...)`.

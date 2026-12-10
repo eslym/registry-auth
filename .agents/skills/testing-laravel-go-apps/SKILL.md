@@ -5,6 +5,10 @@ description: Writes straightforward, high-signal tests for Laravel for Go applic
 
 # Testing Laravel for Go Applications
 
+Read the repository's [testing guidance](../../../docs/testing.md) for approved
+seams, browser setup, required checks, and optional integration scope. Existing
+approved seams can be reused without asking the user to approve them again.
+
 Consult `<docs>/testing.md` (found via `.agents/skills/writing-laravel-go-apps/scripts/docs-path.sh`) and the `# Testing` section of any subsystem guide (`queues.md`, `mail.md`, `events.md`, `notifications.md`, `http-client.md`, `filesystem.md`) for exact assertion methods.
 
 ## Core Testing Philosophy

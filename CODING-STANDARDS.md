@@ -12,7 +12,7 @@ Apply these standards when implementing, refactoring, or reviewing the Go applic
 
 - Validate request bodies and query input with Laravel's typed validation APIs and rules before using the input.
 - Express required fields, formats, lengths, ranges, allowed values, and cross-field input constraints through validators, including custom rules where needed. Return framework validation errors to forms.
-- Keep request validation out of hand-written `if/else` chains. Client-side checks supplement server validation; they never replace it.
+- Client-side checks supplement server validation; they never replace it.
 - For request validation, use framework rules instead of hand-written `if/else` checks. Elsewhere, use `if/else`, switches, or guard clauses according to which makes the type-safe control flow clearest.
 - Keep authorization in model abilities/policies and use framework authorization checks at request boundaries.
 - Enforce state-dependent domain invariants inside the transaction that performs the mutation. Validators alone cannot protect against concurrent state changes.
@@ -35,6 +35,5 @@ Apply these standards when implementing, refactoring, or reviewing the Go applic
 
 ## Verification
 
-- Test observable application behavior through public HTTP/browser boundaries and approved domain seams rather than private helper structure.
-- Cover validation errors, authorization denials, and security invariants, including concurrency where relevant.
-- Run affected tests after changes and the full suite against the final integrated state before merging. Documentation-only changes require no runtime tests.
+- Review implementation changes against these standards and the applicable requirements before merging.
+- Follow [testing guidance](docs/testing.md) for approved boundaries, required security coverage, environment prerequisites, and final integrated verification.

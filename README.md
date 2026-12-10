@@ -9,6 +9,14 @@ registry.example.com {
 }
 ```
 
+## Project documentation
+
+This Git repository is the application root; development does not require the
+former PHP project or parent workspace. Start with [architecture](docs/architecture.md)
+for accepted decisions, [the glossary](GLOSSARY.md) for domain vocabulary, and
+[testing](docs/testing.md) for checkout prerequisites and verification scope.
+Agent guidance lives in [AGENTS.md](AGENTS.md).
+
 ## Configuration and startup
 
 - `DATABASE_URL=sqlite:/var/lib/registry-auth/app.sqlite`
@@ -21,7 +29,7 @@ registry.example.com {
   original request.
 - `AUTH_ENROLLMENT_LIFETIME=24h`: one-time enrollment invitation lifetime.
 - `AUTH_OPAQUE_SERVER_SETUP`: stable OPAQUE server key material; generate once with
-  `./registry-app opaque:key-generate` while it is unset. Store it as a secret,
+  `./registry-app laravel opaque:key-generate` while it is unset. Store it as a secret,
   back it up with the database, and never rotate it casually: changing or losing
   it invalidates existing browser enrollments.
 - `REGISTRY_HTTP_SECRET`: stable secret of at least 32 bytes
@@ -115,7 +123,7 @@ block cannot be recovered automatically after a process restart.
 The dedicated Caddy Laravel v0.1.1 module is locally patched **only** to expose an
 application-resource lifecycle hook and idempotent cleanup; see
 `third_party/caddy-laravel/README.md`. Its options factory, directive and request
-composition are retained. Laravel v0.2.0 closes its own pools on cleanup.
+composition are retained. Laravel closes its own pools on cleanup.
 Distribution v3.1.2's supported `Shutdown()` cancels its context but exposes no
 general storage-driver close API or goroutine join. Those upstream limits remain.
 
@@ -127,14 +135,8 @@ Protect operational logs, which include repository paths and upload-state URLs.
 
 ## Verification
 
-```sh
-bun install --frozen-lockfile
-bun run build
-bun run types:check
-bun run check
-go test ./...
-go test -race ./tests/feature -run 'TestRegistry|TestEmbeddedRegistry' -count=1
-```
+Follow [testing](docs/testing.md) for asset/browser prerequisites, verification
+commands, approved boundaries, and required versus optional evidence.
 
 Tests use real SQLite, filesystem storage and public HTTPS:
 
@@ -165,10 +167,15 @@ forwarded-header contract, not proxy provisioning or deployed TLS. Browser
 redirect journeys are exercised in the browser suite; storage-provider redirect
 following (including S3 presigned downloads) is not.
 
-S3 selection and validation are exercised at application startup, but no external
-S3-compatible test environment was available: object transfers, provider
-compatibility and S3 maintenance remain gates. This is an early integration
-proof, not completed user/PAT management, policy, indexing, or maintenance.
+S3 driver selection and configuration validation are exercised at application
+startup. Object transfers, provider compatibility, redirects, and S3 GC backend
+behavior belong to Distribution and are not application acceptance gates.
+
+Account/PAT management, authorization policies, browsing/reconciliation, content
+management, and maintenance are implemented. The dated
+[final acceptance report](docs/verification/ticket-22-final-acceptance.md)
+records the completed port's evidence and explicit exclusions; rerun relevant
+checks for subsequent changes rather than treating that report as current results.
 
 Dependency contracts consulted at the pinned versions: Laravel Go's bundled
 `docs/{services,database,migrations,time,testing}.md`, Caddy Laravel v0.1.1
