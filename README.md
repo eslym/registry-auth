@@ -13,6 +13,12 @@ registry.example.com {
 
 - `DATABASE_URL=sqlite:/var/lib/registry-auth/app.sqlite`
 - `APP_PUBLIC_ORIGIN=https://registry.example.com` (HTTPS origin only)
+- `APP_TRUSTED_PROXIES=10.0.0.0/8,192.0.2.10`: comma-separated proxy IPs or
+  CIDRs whose `X-Forwarded-*` headers Laravel may use for the external request
+  scheme and client address. Leave empty when requests connect directly; trust
+  only the proxy networks that actually reach the application. `*` is available
+  for changing proxy addresses but trusts every connecting peer to describe its
+  original request.
 - `AUTH_ENROLLMENT_LIFETIME=24h`: one-time enrollment invitation lifetime.
 - `AUTH_OPAQUE_SERVER_SETUP`: stable OPAQUE server key material; generate once with
   `./registry-app opaque:key-generate` while it is unset. Store it as a secret,
@@ -151,10 +157,13 @@ validation remains blocked by the known socket permission denial; no bypass was
 attempted. Docker's daemon uses containerd internally, but that is not a claim of
 independent containerd-client validation.
 
-HTTPS upload and blob `Location` URLs are proven for the configured public
-origin. Deployment behind another reverse proxy, forwarded-header handling,
-and actual redirect-following scenarios (including S3 presigned downloads) have
-not been demonstrated by these tests.
+HTTPS upload and blob `Location` URLs use the configured public origin. The
+application also has an explicit trusted-proxy setting; feature coverage sends
+forwarded HTTPS/client-IP headers from a trusted test peer and confirms those
+headers are ignored from an untrusted peer. This verifies Laravel's app-side
+forwarded-header contract, not proxy provisioning or deployed TLS. Browser
+redirect journeys are exercised in the browser suite; storage-provider redirect
+following (including S3 presigned downloads) is not.
 
 S3 selection and validation are exercised at application startup, but no external
 S3-compatible test environment was available: object transfers, provider

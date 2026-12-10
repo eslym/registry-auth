@@ -300,6 +300,7 @@ localhost:%d {
 		t.Fatalf("first matching empty group grant did not deny live registry access: status=%d", response.StatusCode)
 	}
 	response.Body.Close()
+	// Keep each persisted ordering update visible: their order is the live-policy assertion.
 	if _, err := db.Table("group_memberships").WhereEq("user_id", fixtureUser.ID).
 		WhereEq("group_id", group.ID).Update(fixtureDB.Context(t.Context()), db.Values{"position": 2}); err != nil {
 		t.Fatal(err)

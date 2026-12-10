@@ -31,8 +31,14 @@ import (
 )
 
 func Options() laravel.Options {
+	var trustedProxies []string
+
 	return laravel.Options{
 		Configure: func(cfg *config.Config, env *config.Env) {
+			trustedProxies = env.List("APP_TRUSTED_PROXIES")
+			if publicOrigin := env.String("APP_PUBLIC_ORIGIN", ""); publicOrigin != "" {
+				cfg.App.URL = publicOrigin
+			}
 			cfg.Session.Driver = "database"
 			cfg.Session.Encrypt = true
 			cfg.Session.HTTPOnly = true
@@ -58,6 +64,7 @@ func Options() laravel.Options {
 			Health: "/up",
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+			m.Proxies = trustedProxies
 			m.Web.Append(middleware.CacheHeaders{NoStore: true}, auth.Session[models.User]{})
 			m.Web.Append(appmiddleware.AuthGeneration{})
 
