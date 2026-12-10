@@ -277,6 +277,46 @@ localhost:%d {
 		t.Fatalf("existing bearer did not use the current ordered group policy: %s", response.Header.Get("WWW-Authenticate"))
 	}
 	response.Body.Close()
+	blockedGroup := models.Group{Name: "blocked"}
+	if err := model.Create(fixtureDB.Context(t.Context()), &blockedGroup); err != nil {
+		t.Fatal(err)
+	}
+	membership.Position = 1
+	if err := model.Save(fixtureDB.Context(t.Context()), &membership); err != nil {
+		t.Fatal(err)
+	}
+	blockedMembership := models.GroupMembership{UserID: fixtureUser.ID, GroupID: blockedGroup.ID, Position: 0}
+	if err := model.Create(fixtureDB.Context(t.Context()), &blockedMembership); err != nil {
+		t.Fatal(err)
+	}
+	blockedRule := models.GroupAuthorizationRule{
+		GroupID: blockedGroup.ID, Position: 0, Expression: `resource_name == "fixture"`, Actions: `[]`,
+	}
+	if err := model.Create(fixtureDB.Context(t.Context()), &blockedRule); err != nil {
+		t.Fatal(err)
+	}
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("first matching empty group grant did not deny live registry access: status=%d", response.StatusCode)
+	}
+	response.Body.Close()
+	if _, err := db.Table("group_memberships").WhereEq("user_id", fixtureUser.ID).
+		WhereEq("group_id", group.ID).Update(fixtureDB.Context(t.Context()), db.Values{"position": 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Table("group_memberships").WhereEq("user_id", fixtureUser.ID).
+		WhereEq("group_id", blockedGroup.ID).Update(fixtureDB.Context(t.Context()), db.Values{"position": 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Table("group_memberships").WhereEq("user_id", fixtureUser.ID).
+		WhereEq("group_id", group.ID).Update(fixtureDB.Context(t.Context()), db.Values{"position": 0}); err != nil {
+		t.Fatal(err)
+	}
+	response = requestToken(resourceURL, "Bearer "+tokenResponse.Token)
+	if response.StatusCode == http.StatusUnauthorized {
+		t.Fatalf("reordering the granting group first did not restore live registry access: %s", response.Header.Get("WWW-Authenticate"))
+	}
+	response.Body.Close()
 	if err := model.Update(fixtureDB.Context(t.Context()), &groupRule, db.Values{"actions": "[]"}); err != nil {
 		t.Fatal(err)
 	}
