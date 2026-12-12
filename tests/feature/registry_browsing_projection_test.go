@@ -215,6 +215,60 @@ func TestRegistryPushesProjectDigestTagsAndPlatformRelationships(t *testing.T) {
 	}
 }
 
+func TestRegistryRestartOnlyRestoresDeletedProjectionFromNewerObservations(t *testing.T) {
+	p := newHTTPSApplication(t)
+	deletedAt := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	p.clock.TravelTo(deletedAt.Add(-time.Minute))
+	seedPATFixture(t, p.databasePath, "projection-manager", "projection-secret", "projection@example.test",
+		"repository:public/app:pull,push,delete", deletedAt.Add(time.Hour))
+	token := issueManagementBearer(t, p, "projection-manager", "projection-secret")
+	digest := pushOCIManifest(t, p, token)
+
+	projection := func() (models.RegistryTag, models.RegistryManifest) {
+		t.Helper()
+		tag, err := model.Query[models.RegistryTag]().
+			WhereEq("repository", "public/app").WhereEq("tag", "latest").First(p.clock.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest, err := model.Query[models.RegistryManifest]().
+			WhereEq("repository", "public/app").WhereEq("digest", digest).First(p.clock.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tag, manifest
+	}
+
+	// Leave the content in storage so every startup observes the same assignment.
+	tag, manifest := projection()
+	tag.DeletedAt, tag.ObservedAt = &deletedAt, deletedAt
+	manifest.DeletedAt, manifest.ObservedAt = &deletedAt, deletedAt
+	if err := model.Save(p.clock.Context(), &tag); err != nil {
+		t.Fatal(err)
+	}
+	if err := model.Save(p.clock.Context(), &manifest); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, at := range []time.Time{deletedAt.Add(-time.Second), deletedAt, deletedAt.Add(time.Second)} {
+		p.clock.TravelTo(at)
+		p.restartRegistry(t)
+		if status := services.From(p.clock.Context()).Registry.ReconciliationStatus(); status != "ok" {
+			t.Fatalf("reconciliation at %v: %s", at, status)
+		}
+		tag, manifest := projection()
+		if at.After(deletedAt) {
+			if tag.DeletedAt != nil || manifest.DeletedAt != nil || tag.Digest != digest ||
+				!tag.ObservedAt.Equal(at) || !manifest.ObservedAt.Equal(at) {
+				t.Fatalf("newer observation did not restore content: tag=%+v manifest=%+v", tag, manifest)
+			}
+		} else if tag.DeletedAt == nil || manifest.DeletedAt == nil ||
+			!tag.ObservedAt.Equal(deletedAt) || !manifest.ObservedAt.Equal(deletedAt) {
+			t.Fatalf("observation at %v changed deletion: tag=%+v manifest=%+v", at, tag, manifest)
+		}
+	}
+}
+
 func TestRegistryRestartRepairsProjectionAfterSQLFailure(t *testing.T) {
 	p := newHTTPSApplication(t)
 	seedPATFixture(t, p.databasePath, "reconcile-pat", "reconcile-secret", "reconcile-user",
