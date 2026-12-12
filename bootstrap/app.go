@@ -59,7 +59,9 @@ func Options() laravel.Options {
 					handler.ServeHTTP(w, r)
 				})
 				route.Handle("/v2", registryHandler)
-				route.Handle("/v2/{registryPath...}", registryHandler)
+				route.Handle("/v2/{registryPath...}", registryHandler).
+					Limits(web.Limits{Body: web.NoLimit}).
+					Timeout(0)
 			},
 			Health: "/up",
 		},

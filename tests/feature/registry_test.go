@@ -594,7 +594,9 @@ localhost:%d {
 			return target
 		}
 		upload := location(do("POST", origin+"/v2/docker-fixture/blobs/uploads/", nil, http.StatusAccepted))
-		data := bytes.Repeat([]byte("streamed-registry-content\n"), 131072)
+		const resumeAt = 1 << 20
+		const patchSize = 8 << 20
+		data := bytes.Repeat([]byte("registry"), (resumeAt+patchSize)/len("registry"))
 		reader, writer := io.Pipe()
 		defer writer.Close()
 		request, _ := http.NewRequest("PATCH", upload, reader)
@@ -613,7 +615,7 @@ localhost:%d {
 		if err := caddy.Load(config, true); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := writer.Write(data[65536 : len(data)/2]); err != nil {
+		if _, err := writer.Write(data[65536:resumeAt]); err != nil {
 			t.Fatal(err)
 		}
 		if err := writer.Close(); err != nil {
@@ -628,11 +630,11 @@ localhost:%d {
 		}
 		upload = location(transferred.response)
 		status := do("GET", upload, nil, http.StatusNoContent)
-		if status.Header.Get("Range") != fmt.Sprintf("0-%d", len(data)/2-1) {
+		if status.Header.Get("Range") != fmt.Sprintf("0-%d", resumeAt-1) {
 			t.Fatalf("incorrect resume range: %q", status.Header.Get("Range"))
 		}
 		upload = location(status)
-		upload = location(do("PATCH", upload, io.NopCloser(bytes.NewReader(data[len(data)/2:])), http.StatusAccepted))
+		upload = location(do("PATCH", upload, bytes.NewReader(data[resumeAt:]), http.StatusAccepted))
 		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(data))
 		target, _ := url.Parse(upload)
 		query := target.Query()
