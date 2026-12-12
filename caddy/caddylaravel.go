@@ -18,6 +18,7 @@ import (
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 	"github.com/spf13/cobra"
 	laravel "go.laravel.com"
+	"go.laravel.com/config"
 )
 
 type OptionsFactory func() laravel.Options
@@ -101,6 +102,13 @@ func (*Laravel) CaddyModule() caddy.ModuleInfo {
 
 func (l *Laravel) Provision(ctx caddy.Context) error {
 	options := optionsFactory()
+	middleware := options.Middleware
+	options.Middleware = func(m *laravel.Middleware, cfg *config.Config) {
+		if middleware != nil {
+			middleware(m, cfg)
+		}
+		m.Proxies = []string{adapterIP}
+	}
 	options.Logger = ctx.Slogger()
 	l.logger = options.Logger
 	return l.provision(ctx, options)
@@ -136,8 +144,26 @@ func (l *Laravel) Cleanup() error {
 	return l.closeErr
 }
 
+// Only the embedded app trusts this synthetic peer; even real loopback requests are sanitized...
+const adapterIP = "127.0.0.1"
+
 func (l *Laravel) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
-	l.app.ServeHTTP(w, r)
+	req := r.Clone(r.Context())
+	for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port", "X-Forwarded-Prefix"} {
+		req.Header.Del(name)
+	}
+	if trusted, _ := caddyhttp.GetVar(r.Context(), caddyhttp.TrustedProxyVarKey).(bool); trusted {
+		req.RemoteAddr = adapterIP + ":0"
+		if ip, _ := caddyhttp.GetVar(r.Context(), caddyhttp.ClientIPVarKey).(string); ip != "" {
+			req.Header.Set("X-Forwarded-For", ip)
+		}
+		for _, name := range []string{"X-Forwarded-Proto", "X-Forwarded-Host"} {
+			if values := r.Header.Values(name); len(values) == 1 && !strings.Contains(values[0], ",") {
+				req.Header.Set(name, values[0])
+			}
+		}
+	}
+	l.app.ServeHTTP(w, req)
 	return nil
 }
 

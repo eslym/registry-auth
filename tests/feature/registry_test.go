@@ -36,8 +36,9 @@ import (
 	"github.com/eslym/registry-auth/database/migrations"
 )
 
-func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
-	caddyRoot := t.TempDir()
+func configureCaddyFixture(t *testing.T, origin string) (caddyRoot, databasePath string) {
+	t.Helper()
+	caddyRoot = t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(caddyRoot, "config"))
 	t.Setenv("XDG_DATA_HOME", filepath.Join(caddyRoot, "data"))
 	// Caddy initializes this exported path before test environment overrides.
@@ -51,7 +52,7 @@ func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("AUTH_OPAQUE_SERVER_SETUP", opaqueKey)
-	databasePath := t.TempDir() + "/app.sqlite"
+	databasePath = t.TempDir() + "/app.sqlite"
 	t.Setenv("DATABASE_URL", "sqlite:"+databasePath)
 	t.Setenv("SESSION_DRIVER", "memory")
 	t.Setenv("CACHE_STORE", "memory")
@@ -60,18 +61,15 @@ func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
 	bootstrap.ConfigureCaddy()
 	migrateRegistryFixture(t, databasePath)
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-
 	t.Setenv("REGISTRY_STORAGE_PATH", t.TempDir())
 	t.Setenv("REGISTRY_HTTP_SECRET", "test-secret-at-least-32-bytes-long")
-	t.Setenv("APP_PUBLIC_ORIGIN", fmt.Sprintf("https://localhost:%d", port))
+	t.Setenv("APP_PUBLIC_ORIGIN", origin)
+	return caddyRoot, databasePath
+}
+
+func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
+	port := freePort(t)
+	caddyRoot, databasePath := configureCaddyFixture(t, fmt.Sprintf("https://localhost:%d", port))
 	seedPATFixture(t, databasePath, "fixture-pat", "fixture-secret", "fixture-user", "repository:fixture:pull", time.Now().Add(time.Hour))
 	seedPATFixture(t, databasePath, "docker-pat", "docker-secret", "docker-user", "repository:docker-fixture:pull,push", time.Now().Add(time.Hour))
 	seedPATFixture(t, databasePath, "admin-pat", "admin-secret", "admin-user", "repository:admin-fixture:pull", time.Now().Add(time.Hour))

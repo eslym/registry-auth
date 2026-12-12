@@ -1,0 +1,14 @@
+# Embedded Caddy as the proxy trust boundary
+
+**Conclusion:** Caddy can own the only proxy allowlist, but `trusted_proxies` alone does not give Laravel the public scheme and host. The [embedded handler](../../caddy/caddylaravel.go) dispatches directly to Laravel. It never runs Caddy’s [reverse proxy header preparation](https://github.com/caddyserver/caddy/blob/v2.11.9/modules/caddyhttp/reverseproxy/reverseproxy.go#L957-L1049). This handoff replaces the previous `APP_TRUSTED_PROXIES` setting in [bootstrap](../../bootstrap/app.go).
+
+## What the [pinned versions](../../go.mod) resolve
+
+- **Caddy v2.11.9:** Read `caddyhttp.GetVar(r.Context(), …)` with `TrustedProxyVarKey` (peer trusted, `bool`) and `ClientIPVarKey` (resolved IP, `string`). [Request preparation](https://github.com/caddyserver/caddy/blob/v2.11.9/modules/caddyhttp/server.go#L1411-L1416) stores these results without rewriting `RemoteAddr`, `TLS` or `Host`. For proxies that append to `X-Forwarded-For`, enable server-level `trusted_proxies_strict`: it scans right to left for the first valid untrusted IP, falling back to the peer. Default parsing takes the leftmost valid IP. See [server options](https://caddyserver.com/docs/caddyfile/options#trusted-proxies) and [selection logic](https://github.com/caddyserver/caddy/blob/v2.11.9/modules/caddyhttp/server.go#L1453-L1597).
+- **Laravel Go v0.3.0:** [Proxy processing precedes application middleware](https://github.com/laravel/go-framework/blob/v0.3.0/docs/middleware.md#L312-L367). It checks `RemoteAddr`, strips forwarding headers from untrusted peers, and otherwise independently walks `X-Forwarded-For` and takes the **first** forwarded scheme and host. `m.Proxies = []string{"*"}` trusts any calling peer, not Caddy’s context decision. See [`Proxies.apply` and `client`](https://github.com/laravel/go-framework/blob/v0.3.0/web/proxy.go#L59-L131).
+
+## Recommended handoff
+
+Before `app.ServeHTTP`, clone the request and strip the [forwarding headers Laravel recognizes](https://github.com/laravel/go-framework/blob/v0.3.0/web/proxy.go#L59-L66). Rebuild a single `X-Forwarded-For` from Caddy’s validated client IP. Default to the actual TLS state and `Host`; only for a trusted peer accept a single `http`/`https` scheme and an allowed public authority (including any port) from headers the edge **overwrites**. Reject ambiguous values. Strict IP parsing does not validate scheme or host.
+
+Set the clone’s `RemoteAddr` to a fixed internal IP:port and trust only that synthetic peer in Laravel, on an app instance reachable exclusively through this adapter. This lets [Laravel’s native resolver](https://github.com/laravel/go-framework/blob/v0.3.0/web/proxy.go#L71-L100) consume normalized values without duplicating network policy or fabricating TLS state. If Caddy context is absent, ignore all forwarding claims and retain the direct request facts.

@@ -53,12 +53,9 @@ for detailed boundaries and dated evidence.
 
 - `DATABASE_URL=sqlite:/var/lib/registry-auth/app.sqlite`
 - `APP_PUBLIC_ORIGIN=https://registry.example.com` (HTTPS origin only)
-- `APP_TRUSTED_PROXIES=10.0.0.0/8,192.0.2.10`: comma-separated proxy IPs or
-  CIDRs whose `X-Forwarded-*` headers Laravel may use for the external request
-  scheme and client address. Leave empty when requests connect directly; trust
-  only the proxy networks that actually reach the application. `*` is available
-  for changing proxy addresses but trusts every connecting peer to describe its
-  original request.
+- Behind a reverse proxy, configure [Caddy's `trusted_proxies`](docs/operations/deployment-and-recovery.md#trusted-proxies).
+  Move any networks from `APP_TRUSTED_PROXIES` into the Caddyfile before upgrading;
+  the application no longer reads that variable.
 - `AUTH_ENROLLMENT_LIFETIME=24h`: one-time enrollment invitation lifetime.
 - `AUTH_OPAQUE_SERVER_SETUP`: stable OPAQUE server key material; generate once with
   `./registry-app laravel opaque:key-generate` while it is unset. Store it as a secret,
@@ -208,11 +205,9 @@ validation remains blocked by the known socket permission denial; no bypass was
 attempted. Docker's daemon uses containerd internally, but that is not a claim of
 independent containerd-client validation.
 
-HTTPS upload and blob `Location` URLs use the configured public origin. The
-application also has an explicit trusted-proxy setting; feature coverage sends
-forwarded HTTPS/client-IP headers from a trusted test peer and confirms those
-headers are ignored from an untrusted peer. This verifies Laravel's app-side
-forwarded-header contract, not proxy provisioning or deployed TLS. Browser
+HTTPS upload and blob `Location` URLs use the configured public origin. Feature
+tests exercise client IP, scheme, host, and login throttling through Caddy,
+including a reload that removes trust for the connecting peer. Browser
 redirect journeys are exercised in the browser suite; storage-provider redirect
 following (including S3 presigned downloads) is not.
 

@@ -71,6 +71,34 @@ Distribution process. Caddy reloads that change registry storage configuration
 while a registry owner is active are rejected; stop and restart the process to
 change that configuration.
 
+### Trusted proxies
+
+When clients connect directly to Caddy, omit `trusted_proxies`. Behind a load
+balancer, put this global block **before** the site block and replace the example
+address with the actual proxy IPs or CIDRs, separated by spaces:
+
+```caddyfile
+{
+	servers {
+		trusted_proxies static 192.0.2.10
+		trusted_proxies_strict
+	}
+}
+```
+
+Remove `APP_TRUSTED_PROXIES` after moving its networks to Caddy. The embedded
+Laravel app uses [Caddy's client IP](https://caddyserver.com/docs/caddyfile/options#trusted-proxies),
+including `client_ip_headers` overrides. Strict mode reads `X-Forwarded-For`
+from right to left for proxies that append addresses.
+
+Configure the trusted edge to **overwrite** `X-Forwarded-Proto` and
+`X-Forwarded-Host` with the public scheme and host (including a nonstandard
+port). Missing or multi-value headers fall back to the connection scheme or
+request host. Untrusted peers and standalone `laravel serve` requests cannot
+override these details with forwarding headers. Keep `APP_PUBLIC_ORIGIN` set.
+
+### Build and start
+
 From the application root, build the frontend assets and binary from the same
 release:
 
