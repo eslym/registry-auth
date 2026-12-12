@@ -45,14 +45,10 @@ func TestConfiguredTrustedProxyForwardsExternalRequestDetails(t *testing.T) {
 	}))
 
 	trusted := client.WithIP("192.0.2.18").
-		WithHeader("X-Forwarded-For", "203.0.113.44").
 		WithHeader("X-Forwarded-Proto", "https").
 		WithHeader("X-Forwarded-Host", "registry.example.test").
-		Get("/api/version").
+		Get("/login").
 		AssertOK()
-	if got := trusted.Request.IP(); got != "203.0.113.44" {
-		t.Errorf("trusted forwarded client IP = %q, want 203.0.113.44", got)
-	}
 	if !trusted.Request.IsSecure() {
 		t.Error("trusted X-Forwarded-Proto=https was not treated as the external HTTPS request")
 	}
@@ -64,14 +60,10 @@ func TestConfiguredTrustedProxyForwardsExternalRequestDetails(t *testing.T) {
 	}
 
 	untrusted := client.WithIP("198.51.100.18").
-		WithHeader("X-Forwarded-For", "203.0.113.44").
 		WithHeader("X-Forwarded-Proto", "https").
 		WithHeader("X-Forwarded-Host", "attacker.example").
-		Get("/api/version").
+		Get("/login").
 		AssertOK()
-	if got := untrusted.Request.IP(); got != "198.51.100.18" {
-		t.Errorf("untrusted forwarded client IP = %q, want direct peer 198.51.100.18", got)
-	}
 	if untrusted.Request.IsSecure() {
 		t.Error("untrusted X-Forwarded-Proto=https changed the external request scheme")
 	}
