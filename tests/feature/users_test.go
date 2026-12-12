@@ -63,7 +63,8 @@ func TestConcurrentAdministrationCannotRemoveEveryEnabledAdministrator(t *testin
 		{name: "demote and delete", first: "demote", second: "delete"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			client := tests.New(t)
+			// Concurrent requests need independent transactions, not a shared test rollback.
+			client := newHTTPSApplication(t).clock
 			first := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 			second := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 
@@ -147,12 +148,12 @@ func TestEnrollmentInvitationsAreOneTimeAndRotateUnusedLinks(t *testing.T) {
 	first := map[string]string{"invitation": issue(), "value": registrationRequest}
 	client.PostJSON("/enroll/begin", first).AssertOK()
 	second := map[string]string{"invitation": issue(), "value": registrationRequest}
-	client.PostJSON("/enroll/begin", first).AssertUnprocessable().AssertInvalid("invitation")
-	client.PostJSON("/enroll/begin", second).AssertOK()
 	client.AssertDatabaseCount("security_audit_events", 2)
 	client.AssertDatabaseHas("security_audit_events", db.Values{
 		"actor": admin.Email, "target": user.Email, "event": "invitation.issued", "outcome": "success",
 	})
+	client.PostJSON("/enroll/begin", first).AssertUnprocessable().AssertInvalid("invitation")
+	client.PostJSON("/enroll/begin", second).AssertOK()
 }
 
 func TestDisabledUsersCannotReceiveEnrollmentInvitations(t *testing.T) {
