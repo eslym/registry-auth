@@ -1,6 +1,7 @@
 package feature_test
 
 import (
+	"net/http"
 	"net/url"
 	"strconv"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
+	"go.laravel.com/webtest"
 
 	"app/database/factories"
 	"app/models"
@@ -66,47 +68,62 @@ func TestConcurrentAdministrationCannotRemoveEveryEnabledAdministrator(t *testin
 			second := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 
 			start := make(chan struct{})
+			var responses [2]*webtest.Response
 			var requests sync.WaitGroup
 			requests.Add(2)
 			go func() {
 				defer requests.Done()
 				<-start
-				changeAdministrator(client.ActingAs(&first), &second, scenario.first)
+				responses[0] = changeAdministrator(client.ActingAs(&first), &second, scenario.first)
 			}()
 			go func() {
 				defer requests.Done()
 				<-start
-				changeAdministrator(client.ActingAs(&second), &first, scenario.second)
+				responses[1] = changeAdministrator(client.ActingAs(&second), &first, scenario.second)
 			}()
 			close(start)
 			requests.Wait()
+
+			succeeded := 0
+			for _, response := range responses {
+				switch response.Status {
+				case http.StatusFound:
+					response.AssertRedirect("/admin/users")
+					succeeded++
+				case http.StatusUnprocessableEntity:
+					response.AssertInvalid("general")
+				case http.StatusForbidden, http.StatusUnauthorized:
+					// The other request may have already removed this actor's access.
+				default:
+					t.Errorf("unexpected administration response: %d", response.Status)
+				}
+			}
+			if succeeded != 1 {
+				t.Errorf("expected one successful change, got responses %d and %d", responses[0].Status, responses[1].Status)
+			}
 
 			enabledAdministrators, err := model.Query[models.User]().
 				WhereEq("administrator", true).WhereEq("disabled", false).Count(client.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if enabledAdministrators < 1 {
-				t.Fatal("concurrent account changes removed every enabled administrator")
+			if enabledAdministrators != 1 {
+				t.Fatalf("expected one enabled administrator after concurrent changes, got %d", enabledAdministrators)
 			}
 		})
 	}
 }
 
-func changeAdministrator(client *laraveltest.Client, target *models.User, operation string) {
+func changeAdministrator(client *laraveltest.Client, target *models.User, operation string) *webtest.Response {
 	path := "/admin/users/" + strconv.FormatInt(target.ID, 10)
-	switch operation {
-	case "demote":
-		client.From("/admin/users").Put(path, url.Values{
-			"name": {target.Name}, "email": {target.Email}, "administrator": {"false"}, "disabled": {"false"},
-		})
-	case "disable":
-		client.From("/admin/users").Put(path, url.Values{
-			"name": {target.Name}, "email": {target.Email}, "administrator": {"true"}, "disabled": {"true"},
-		})
-	case "delete":
-		client.From("/admin/users").Delete(path)
+	client = client.WithoutRedirects()
+	if operation == "delete" {
+		return client.DeleteJSON(path)
 	}
+	return client.PutJSON(path, map[string]any{
+		"name": target.Name, "email": target.Email,
+		"administrator": operation != "demote", "disabled": operation == "disable",
+	})
 }
 
 func TestEnrollmentInvitationsAreOneTimeAndRotateUnusedLinks(t *testing.T) {

@@ -17,9 +17,7 @@ func TestLoginRequestValidatesEmailAndProtocolMessage(t *testing.T) {
 
 	client.PostJSON("/login/begin", map[string]string{
 		"email": "not-an-email",
-	}).AssertStatus(422).
-		AssertJSONPath("errors.email", []string{"The email field must be a valid email address."}).
-		AssertJSONPath("errors.value", []string{"The value field is required."})
+	}).AssertUnprocessable().AssertInvalid("email", "value")
 }
 
 func TestBootstrapAcceptsLoopbackHTTPAndRejectsRemoteHTTP(t *testing.T) {
