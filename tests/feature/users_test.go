@@ -138,36 +138,17 @@ func TestEnrollmentInvitationsAreOneTimeAndRotateUnusedLinks(t *testing.T) {
 		AssertPropMissing("users.0.password").
 		AssertPropMissing("users.0.opaque_record")
 
-	adminClient.From("/admin/users").Post("/admin/users/"+strconv.FormatInt(user.ID, 10)+"/invitations", url.Values{}).
-		AssertRedirect("/admin/users").AssertOK()
-	invitations, err := model.Query[models.EnrollmentInvitation]().
-		WhereEq("user_id", user.ID).Get(client.Context())
-	if err != nil {
-		t.Fatal(err)
+	issue := func() string {
+		t.Helper()
+		response := adminClient.From("/admin/users").Post("/admin/users/"+strconv.FormatInt(user.ID, 10)+"/invitations", url.Values{}).
+			AssertRedirect("/admin/users").AssertOK()
+		return invitationToken(t, response.Prop[string]("invitationUrl"))
 	}
-	if len(invitations) != 1 || invitations[0].ConsumedAt != nil {
-		t.Fatalf("first invitation should remain usable until replaced: %+v", invitations)
-	}
-
-	adminClient.From("/admin/users").Post("/admin/users/"+strconv.FormatInt(user.ID, 10)+"/invitations", url.Values{}).
-		AssertRedirect("/admin/users").AssertOK()
-	invitations, err = model.Query[models.EnrollmentInvitation]().
-		WhereEq("user_id", user.ID).Get(client.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	consumed := 0
-	active := 0
-	for _, invitation := range invitations {
-		if invitation.ConsumedAt == nil {
-			active++
-		} else {
-			consumed++
-		}
-	}
-	if len(invitations) != 2 || consumed != 1 || active != 1 {
-		t.Fatalf("reissued invitation should invalidate the previous link: %+v", invitations)
-	}
+	first := map[string]string{"invitation": issue(), "value": registrationRequest}
+	client.PostJSON("/enroll/begin", first).AssertOK()
+	second := map[string]string{"invitation": issue(), "value": registrationRequest}
+	client.PostJSON("/enroll/begin", first).AssertUnprocessable().AssertInvalid("invitation")
+	client.PostJSON("/enroll/begin", second).AssertOK()
 	client.AssertDatabaseCount("security_audit_events", 2)
 	client.AssertDatabaseHas("security_audit_events", db.Values{
 		"actor": admin.Email, "target": user.Email, "event": "invitation.issued", "outcome": "success",

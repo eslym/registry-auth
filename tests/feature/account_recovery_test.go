@@ -141,11 +141,10 @@ func TestLocalRecoveryInvitationExpiresAtEnrollmentProtocolBoundary(t *testing.T
 	output := client.Command("admin:recover --email=" + owner.Email).AssertSuccessful().Stdout
 	invitation := invitationFromCommand(t, output)
 
+	request := map[string]string{"invitation": invitation, "value": registrationRequest}
+	client.PostJSON("/enroll/begin", request).AssertOK()
 	client.Travel(25 * time.Hour)
-	client.PostJSON("/enroll/begin", map[string]string{
-		"invitation": invitation,
-		"value":      "valid-shaped-but-not-an-opaque-message",
-	}).AssertUnprocessable().AssertInvalid("invitation")
+	client.PostJSON("/enroll/begin", request).AssertUnprocessable().AssertInvalid("invitation")
 
 	recovered, err := model.Find[models.User](client.Context(), owner.ID)
 	if err != nil || recovered.OpaqueRecord != nil {
@@ -160,15 +159,15 @@ func TestLocalRecoveryCanReissueAfterInterruptedEnrollment(t *testing.T) {
 		user.OpaqueRecord = new("old-record")
 	})
 	first := invitationFromCommand(t, client.Command("admin:recover --email="+owner.Email).AssertSuccessful().Stdout)
+	request := map[string]string{"invitation": first, "value": registrationRequest}
+	client.PostJSON("/enroll/begin", request).AssertOK()
 	second := invitationFromCommand(t, client.Command("admin:recover --email="+owner.Email).AssertSuccessful().Stdout)
 	if first == second {
 		t.Fatal("recovery reissue reused the previous invitation")
 	}
 
-	client.PostJSON("/enroll/begin", map[string]string{
-		"invitation": first,
-		"value":      "valid-shaped-but-not-an-opaque-message",
-	}).AssertUnprocessable().AssertInvalid("invitation")
+	client.PostJSON("/enroll/begin", request).AssertUnprocessable().AssertInvalid("invitation")
+	client.PostJSON("/enroll/begin", map[string]string{"invitation": second, "value": registrationRequest}).AssertOK()
 
 	current, err := model.Find[models.User](client.Context(), owner.ID)
 	if err != nil || current.OpaqueRecord != nil || current.AuthGeneration != owner.AuthGeneration+2 {

@@ -16,8 +16,11 @@ async function post(path: string, data: object) {
 const password = 'correct horse registry staple';
 const keyStretching = { 'argon2id-custom': { iterations: 1, memory: 65536, parallelism: 4 } } as const;
 const invitation = new URL(process.env.TEST_INVITATION!).hash.slice(1);
-const replay = await post('/enroll/begin', { invitation, value: 'not-an-opaque-message' });
+// The browser journey already enrolled this account with the same invitation.
+const { registrationRequest } = opaque.client.startRegistration({ password });
+const replay = await post('/enroll/begin', { invitation, value: registrationRequest });
 assert.equal(replay.status(), 422, 'a completed enrollment invitation cannot be replayed');
+assert.ok((await replay.json()).errors.invitation);
 const malformed = await post('/login/begin', { email: 'admin@example.test', value: 'not-an-opaque-message' });
 assert.equal(malformed.status(), 422, 'protocol failures must be rejected');
 
