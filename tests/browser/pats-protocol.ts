@@ -67,7 +67,7 @@ async function login(password: string) {
     });
     return finish ? post('/login/finish', { tx: challenge.tx, value: finish.finishLoginRequest }) : null;
 }
-try {
+async function runProtocol() {
     await browser.get('/enroll');
     const start = opaque.client.startRegistration({ password });
     const response = await post('/enroll/begin', {
@@ -89,6 +89,19 @@ try {
     assert.equal(enrolled.status(), 200, await enrolled.text());
     const loggedIn = await proveCredential('/login/begin', '/login/finish');
     assert.equal(loggedIn.status(), 200, await loggedIn.text());
+    if (process.env.TEST_SCENARIO === 'session-expiry') {
+        const dashboard = async () => browser.get('/dashboard', { maxRedirects: 0 });
+        assert.equal((await dashboard()).status(), 200, 'authenticated dashboard');
+        await checkpoint('SESSION_ACTIVE');
+        assert.equal((await dashboard()).status(), 200, 'session remains active just before expiry');
+        await checkpoint('SESSION_ACTIVE');
+        assert.equal((await dashboard()).status(), 200, 'activity extends the original idle deadline');
+        await checkpoint('SESSION_ACTIVE');
+        const expired = await dashboard();
+        assert.equal(expired.status(), 302, 'idle session loses dashboard access');
+        assert.equal(new URL(expired.headers().location, process.env.TEST_ORIGIN).pathname, '/login');
+        return;
+    }
     const issued = await post('/profile/tokens', { name: 'durable automation', mode: 'inherit' });
     assert.equal(issued.status(), 201, await issued.text());
     const credential = await issued.json();
@@ -126,7 +139,36 @@ try {
     const authHeaders = {
         Authorization: `Basic ${Buffer.from(`${credential.token.id}:${credential.secret}`).toString('base64')}`,
     };
-    const active = await browser.get('/api/token?service=registry', { headers: authHeaders });
+    const auditEvents = async () => {
+        const response = await browser.get('/admin/audit');
+        assert.equal(response.status(), 200, 'password-change outcomes are visible in the audit');
+        const text = await response.text();
+        const page = JSON.parse(text.match(/<script data-page="app" type="application\/json">(.*?)<\/script>/s)![1]);
+        return { events: page.props.events, text, userID: String(page.props.auth.user.id) };
+    };
+    const { userID } = await auditEvents();
+    const grant = await browser.put(`/admin/users/${userID}/rules`, {
+        headers: await headers(),
+        data: { rules: [{ expression: 'resource_name == "fixture"', actions: ['pull'] }] },
+        maxRedirects: 0,
+    });
+    assert.equal(grant.status(), 302, 'grant the enrolled account pull access');
+    const tokenPath = '/api/token?service=registry&scope=repository:fixture:pull';
+    const sessionOnly = await browser.get(tokenPath, { maxRedirects: 0 });
+    assert.equal(sessionOnly.status(), 401, 'an authenticated web session cannot issue registry access tokens');
+    const registry = await request.newContext({ baseURL: process.env.TEST_ORIGIN!, ignoreHTTPSErrors: true });
+    try {
+        const account = await registry.get(tokenPath, {
+            headers: { Authorization: `Basic ${Buffer.from(`admin@example.test:${password}`).toString('base64')}` },
+            maxRedirects: 0,
+        });
+        assert.equal(account.status(), 401, 'the enrolled account password cannot substitute for a PAT');
+        const pat = await registry.get(tokenPath, { headers: authHeaders, maxRedirects: 0 });
+        assert.equal(pat.status(), 200, 'the issued PAT works without a browser session');
+    } finally {
+        await registry.dispose();
+    }
+    const active = await browser.get(tokenPath, { headers: authHeaders });
     assert.equal(active.status(), 200, await active.text());
     const oldBearer = (await active.json()).token as string;
     const oldRegistryAccess = await browser.get('/v2/', {
@@ -158,13 +200,6 @@ try {
         registrationResponse: (await rejectedRegistrationChallenge.json()).value,
         keyStretching,
     }).registrationRecord;
-    const auditEvents = async () => {
-        const response = await browser.get('/admin/audit');
-        assert.equal(response.status(), 200, 'password-change outcomes are visible in the audit');
-        const text = await response.text();
-        const page = JSON.parse(text.match(/<script data-page="app" type="application\/json">(.*?)<\/script>/s)![1]);
-        return { events: page.props.events, text, userID: String(page.props.auth.user.id) };
-    };
     const beforeRejectedChange = await auditEvents();
     const rejectedChangeCount = beforeRejectedChange.events.filter(
         (event: { actor: string; target: string; event: string; outcome: string }) =>
@@ -257,7 +292,7 @@ try {
     );
     const retainedPAT = await browser.get('/api/token?service=registry', { headers: authHeaders });
     assert.equal(retainedPAT.status(), 200, 'routine password change preserves active PATs');
-    if (process.env.TEST_ADVANCE_CLOCK !== 'true') {
+    if (process.env.TEST_SCENARIO !== 'unattended') {
         assert.equal(
             (await browser.get('/v2/', { headers: { Authorization: `Bearer ${oldBearer}` } })).status(),
             200,
@@ -304,7 +339,7 @@ try {
         headers: { Authorization: `Bearer ${oldBearer}` },
     });
     assert.equal(oldAfterRestart.status(), 401, 'pre-pause registry access token stays invalid after restart');
-    if (process.env.TEST_ADVANCE_CLOCK === 'true') {
+    if (process.env.TEST_SCENARIO === 'unattended') {
         const stale = await post('/profile/tokens', { name: 'unattended', mode: 'inherit' });
         assert.equal(stale.status(), 403, 'unattended web session cannot mint PATs');
     }
@@ -343,6 +378,9 @@ try {
     const rejected = await browser.get('/api/token?service=registry', { headers: authHeaders });
     assert.equal(rejected.status(), 401, 'revoked secret rejected');
     console.log('PASS OPAQUE freshness, verifier-backed issuance, durable owner inspection and revocation');
+}
+try {
+    await runProtocol();
 } finally {
     commands.close();
     await browser.dispose();

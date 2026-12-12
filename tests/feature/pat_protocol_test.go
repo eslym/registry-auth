@@ -22,7 +22,7 @@ func TestPATOPAQUEConfirmationAndDurabilityAcrossRestart(t *testing.T) {
 	}
 	p.start()
 	p.waitHealthy()
-	runPATScript(t, "pats-protocol.ts", p.origin, invitationToken(t, string(output)), false, func() {
+	runPATScript(t, "pats-protocol.ts", p.origin, invitationToken(t, string(output)), "restart", func() {
 		p.stop()
 		p.start()
 		p.waitHealthy()
@@ -32,7 +32,7 @@ func TestPATOPAQUEConfirmationAndDurabilityAcrossRestart(t *testing.T) {
 func TestPATOPAQUEConfirmationAfterUnattendedWebSession(t *testing.T) {
 	p := newHTTPSApplication(t)
 	output := p.clock.Command("admin:bootstrap --email=admin@example.test").AssertSuccessful().Stdout
-	runPATScript(t, "pats-protocol.ts", p.origin, invitationToken(t, output), true, func() {
+	runPATScript(t, "pats-protocol.ts", p.origin, invitationToken(t, output), "unattended", func() {
 		p.clock.Travel(5 * time.Minute)
 	})
 }
@@ -40,21 +40,18 @@ func TestPATOPAQUEConfirmationAfterUnattendedWebSession(t *testing.T) {
 func TestPATBrowserManagementAfterUnattendedWebSession(t *testing.T) {
 	p := newHTTPSApplication(t)
 	output := p.clock.Command("admin:bootstrap --email=admin@example.test").AssertSuccessful().Stdout
-	runPATScript(t, "pats-ui.ts", p.origin, invitationToken(t, output), false, func() {
+	runPATScript(t, "pats-ui.ts", p.origin, invitationToken(t, output), "ui", func() {
 		p.clock.Travel(5 * time.Minute)
 	})
 }
 
-func runPATScript(t *testing.T, script, origin, invitation string, advance bool, checkpoint func()) {
+func runPATScript(t *testing.T, script, origin, invitation, scenario string, checkpoint func()) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, "bun", "tests/browser/"+script)
 	command.Dir = "../.."
-	command.Env = append(os.Environ(), "TEST_ORIGIN="+origin, "TEST_INVITATION="+invitation)
-	if advance {
-		command.Env = append(command.Env, "TEST_ADVANCE_CLOCK=true")
-	}
+	command.Env = append(os.Environ(), "TEST_ORIGIN="+origin, "TEST_INVITATION="+invitation, "TEST_SCENARIO="+scenario)
 	stdin, err := command.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -72,13 +69,14 @@ func runPATScript(t *testing.T, script, origin, invitation string, advance bool,
 	checked := false
 	var output strings.Builder
 	for scanner.Scan() {
-		if scanner.Text() == "PAT_READY" || scanner.Text() == "PAT_PAUSED" || scanner.Text() == "PASSWORD_CHANGED" {
+		switch scanner.Text() {
+		case "PAT_READY", "PAT_PAUSED", "PASSWORD_CHANGED", "SESSION_ACTIVE":
 			checkpoint()
 			checked = true
 			if _, err := io.WriteString(stdin, "continue\n"); err != nil {
 				t.Fatal(err)
 			}
-		} else {
+		default:
 			output.WriteString(scanner.Text() + "\n")
 		}
 	}

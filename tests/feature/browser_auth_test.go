@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"go.laravel.com/db"
-	"go.laravel.com/laraveltest"
 	"go.laravel.com/vite"
 
 	"app/database/factories"
@@ -50,24 +49,27 @@ func TestBrowserAuthenticationResponsesAreNotStored(t *testing.T) {
 
 func TestFrameworkSessionUsesConfiguredAndDefaultIdleLifetimes(t *testing.T) {
 	t.Run("default", func(t *testing.T) {
-		testSessionIdleLifetime(t, nil, 12*time.Hour+time.Second)
+		testSessionIdleLifetime(t, nil, 12*time.Hour)
 	})
 	t.Run("configured", func(t *testing.T) {
-		testSessionIdleLifetime(t, map[string]string{"APP_WEB_SESSION_IDLE": "30m"}, 30*time.Minute+time.Second)
+		testSessionIdleLifetime(t, map[string]string{"APP_WEB_SESSION_IDLE": "30m"}, 30*time.Minute)
 	})
 }
 
-func testSessionIdleLifetime(t *testing.T, env map[string]string, advance time.Duration) {
+func testSessionIdleLifetime(t *testing.T, env map[string]string, lifetime time.Duration) {
 	t.Helper()
-	var clientOptions []laraveltest.Option
-	if env != nil {
-		clientOptions = append(clientOptions, laraveltest.Env(env))
+	p := newHTTPSApplicationWithEnv(t, env)
+	p.clock.FreezeSecond()
+	output := p.clock.Command("admin:bootstrap --email=admin@example.test").AssertSuccessful().Stdout
+	// Cross the original deadline after refreshing, then idle for a full lifetime.
+	advances := []time.Duration{lifetime - time.Second, 2 * time.Second, lifetime + time.Second}
+	runPATScript(t, "pats-protocol.ts", p.origin, invitationToken(t, output), "session-expiry", func() {
+		p.clock.Travel(advances[0])
+		advances = advances[1:]
+	})
+	if len(advances) != 0 {
+		t.Fatal("session expiry checkpoints incomplete")
 	}
-	client := tests.New(t, clientOptions...)
-	browser := client.WithSession(map[string]any{"probe": "active"})
-
-	browser.Get("/login").AssertSessionHas("probe", "active")
-	browser.Travel(advance).Get("/login").AssertSessionMissing("probe")
 }
 
 func TestEnrollmentInvitationsHonorConfiguredLifetimeAndDefault(t *testing.T) {
