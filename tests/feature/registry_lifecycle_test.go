@@ -22,7 +22,7 @@ import (
 	"testing"
 	"time"
 
-	"app/tests"
+	"github.com/eslym/registry-auth/tests"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 )

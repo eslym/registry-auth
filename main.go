@@ -4,7 +4,7 @@ import (
 	caddycmd "github.com/caddyserver/caddy/v2/cmd"
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
 
-	"app/bootstrap"
+	"github.com/eslym/registry-auth/bootstrap"
 )
 
 func main() {

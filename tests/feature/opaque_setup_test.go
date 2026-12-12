@@ -6,7 +6,7 @@ import (
 
 	"go.laravel.com/laraveltest"
 
-	"app/tests"
+	"github.com/eslym/registry-auth/tests"
 )
 
 func TestOpaqueSetupGenerationIsExplicitAndRefusesConfiguredKey(t *testing.T) {

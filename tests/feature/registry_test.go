@@ -29,11 +29,11 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/schema"
 
-	"app/bootstrap"
-	"app/database/migrations"
-	"app/models"
-	"app/opaqueauth"
-	"app/registry"
+	"github.com/eslym/registry-auth/app/models"
+	"github.com/eslym/registry-auth/app/opaqueauth"
+	"github.com/eslym/registry-auth/app/registry"
+	"github.com/eslym/registry-auth/bootstrap"
+	"github.com/eslym/registry-auth/database/migrations"
 )
 
 func TestEmbeddedRegistryIsServedByCaddyOverHTTPS(t *testing.T) {
@@ -674,7 +674,13 @@ localhost:%d {
 		}
 	})
 
-	runDockerProtocol(t, databasePath, port, 0)
+	t.Run("registry client round trip", func(t *testing.T) {
+		client := registryClient(t)
+		if client == "container" {
+			t.Skip("Apple Container needs a trusted HTTPS certificate; covered by the loopback client tests")
+		}
+		client.roundTrip(t, fmt.Sprintf("localhost:%d", port), "docker-fixture", "docker-pat", "docker-secret", false, nil)
+	})
 
 	verifier := sha256.Sum256([]byte(tokenResponse.Token))
 	fixtureUpdate(t, fixtureDB, "registry_access_tokens", "verifier", verifier[:], db.Values{"service": "other"})
@@ -805,77 +811,186 @@ type tokenResponseFixture struct {
 	Scope string `json:"scope"`
 }
 
-func TestDockerRenewsExpiredPATBearerOverHTTPS(t *testing.T) {
+func TestRegistryClientRenewsExpiredPATBearer(t *testing.T) {
+	client := registryClient(t)
 	process := newRegistryProcess(t)
-	process.env = append(process.env, "REGISTRY_ACCESS_TOKEN_LIFETIME=1s")
+	process.env = append(process.env, "REGISTRY_ACCESS_TOKEN_LIFETIME=5s")
 	seedPATFixture(t, filepath.Join(process.root, "app.sqlite"), "docker-pat", "docker-secret", "renewal-user",
 		"repository:docker-fixture:pull,push", time.Now().Add(time.Hour))
-	process.start()
-	process.waitHealthy()
-	databasePath := filepath.Join(process.root, "app.sqlite")
-	runDockerProtocol(t, databasePath, mustOriginPort(t, process.origin), 2*time.Second)
-	database := openRegistryFixture(t, databasePath)
-	issued, err := model.Query[models.RegistryAccessToken]().WhereEq("subject", "renewal-user").Count(database.Context(t.Context()))
-	if err != nil {
-		t.Fatal(err)
+	host := client.startRegistry(t, process)
+	database := openRegistryFixture(t, filepath.Join(process.root, "app.sqlite"))
+	latestExpiry := func() int64 {
+		t.Helper()
+		token, err := model.Query[models.RegistryAccessToken]().WhereEq("subject", "renewal-user").
+			Latest("expires_at").First(database.Context(t.Context()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token.ExpiresAt
 	}
-	if issued < 2 {
-		t.Fatalf("Docker did not obtain a fresh bearer after expiry: issued=%d", issued)
+	var expiry int64
+	client.roundTrip(t, host, "docker-fixture", "docker-pat", "docker-secret", false, func() {
+		expiry = latestExpiry()
+		wait := time.Until(time.Unix(expiry, 0))
+		if expiry == 0 || wait > 5*time.Second {
+			t.Fatalf("expected a five-second bearer from the push, got expiry %d", expiry)
+		}
+		time.Sleep(wait)
+	})
+	if latestExpiry() <= expiry {
+		t.Fatal("registry client did not obtain a fresh bearer after expiry")
 	}
 	if strings.Contains(process.logs(), "docker-secret") {
 		t.Fatal("operational logs leaked the PAT secret")
 	}
 }
 
-func mustOriginPort(t *testing.T, origin string) int {
+type containerClient string
+
+func (client containerClient) startRegistry(t *testing.T, process *registryProcess) string {
 	t.Helper()
-	u, err := url.Parse(origin)
+	if client == "container" {
+		// Apple Container supports HTTP loopback but cannot trust a per-test Caddy CA.
+		port := strconv.Itoa(freePort(t))
+		process.origin = "http://127.0.0.1:" + port
+		process.startCommand([]string{"laravel", "serve"}, "SERVER_HOST=127.0.0.1", "SERVER_PORT="+port, "APP_PUBLIC_ORIGIN="+process.origin)
+	} else {
+		process.start()
+	}
+	process.waitHealthy()
+	u, err := url.Parse(process.origin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, port, err := net.SplitHostPort(u.Host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	number, err := strconv.Atoi(port)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return number
+	return u.Host
 }
 
-func runDockerProtocol(t *testing.T, databasePath string, port int, waitAfterLogin time.Duration) {
+func registryClient(t *testing.T) containerClient {
 	t.Helper()
-	if _, err := exec.LookPath("docker"); err != nil {
-		t.Log("Docker protocol validation skipped: docker CLI is unavailable")
-		return
+	var failures []string
+	for _, name := range []string{"docker", "podman", "nerdctl", "wslc.exe", "container"} {
+		if _, err := exec.LookPath(name); err != nil {
+			failures = append(failures, name+" not found")
+			continue
+		}
+		args := []string{"info"}
+		if name == "container" {
+			args = []string{"system", "status"}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		err := exec.CommandContext(ctx, name, args...).Run()
+		cancel()
+		if err == nil {
+			t.Logf("registry client: %s", name)
+			return containerClient(name)
+		}
+		failures = append(failures, name+": "+err.Error())
 	}
-	if output, err := exec.Command("docker", "info").CombinedOutput(); err != nil {
-		t.Logf("Docker protocol validation skipped: daemon unavailable: %s", output)
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Skipf("no available registry client: %s", strings.Join(failures, "; "))
+	return ""
+}
+
+func (client containerClient) roundTrip(t *testing.T, registry, repository, username, password string, anonymous bool, beforePull func()) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	registry := fmt.Sprintf("localhost:%d", port)
-	image := registry + "/docker-fixture:roundtrip"
+	image := registry + "/" + repository + ":roundtrip"
 	configDir := t.TempDir()
-	t.Setenv("DOCKER_CONFIG", configDir)
+	if client == "podman" {
+		if err := os.WriteFile(filepath.Join(configDir, "auth.json"), []byte(`{"auths":{}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := func(ctx context.Context, args ...string) *exec.Cmd {
+		switch client {
+		case "container":
+			switch args[0] {
+			case "login":
+				args = append([]string{"registry", "login", "--scheme", "http"}, args[1:]...)
+			case "logout":
+				args = append([]string{"registry"}, args...)
+			case "push", "pull":
+				args = append([]string{"image", args[0], "--scheme", "http"}, args[1:]...)
+			case "save":
+				args = append([]string{"image"}, args...)
+			}
+		case "podman":
+			switch args[0] {
+			case "login", "push", "pull":
+				args = append([]string{args[0], "--tls-verify=false"}, args[1:]...)
+			}
+		case "nerdctl":
+			args = append([]string{"--insecure-registry"}, args...)
+		}
+		cmd := exec.CommandContext(ctx, string(client), args...)
+		cmd.Env = append(os.Environ(), "DOCKER_CONFIG="+configDir, "REGISTRY_AUTH_FILE="+filepath.Join(configDir, "auth.json"))
+		return cmd
+	}
+	run := func(stdin io.Reader, args ...string) []byte {
+		t.Helper()
+		cmd := command(ctx, args...)
+		cmd.Stdin = stdin
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		output, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: %v: %s", cmd, err, stderr.String())
+		}
+		return output
+	}
+	run(strings.NewReader(password+"\n"), "login", "--username", username, "--password-stdin", registry)
+	loggedIn := true
 	defer func() {
-		_ = exec.Command("docker", "image", "rm", image).Run()
-		_ = exec.Command("docker", "logout", registry).Run()
+		cleanup, stop := context.WithTimeout(context.Background(), 15*time.Second)
+		defer stop()
+		if loggedIn {
+			_ = command(cleanup, "logout", registry).Run()
+		}
+		_ = command(cleanup, "image", "rm", image).Run()
 	}()
-	login := exec.CommandContext(ctx, "docker", "login", "--username", "docker-pat", "--password-stdin", registry)
-	login.Env = append(os.Environ(), "DOCKER_CONFIG="+configDir)
-	login.Stdin = strings.NewReader("docker-secret")
-	if output, err := login.CombinedOutput(); err != nil {
-		t.Fatalf("docker login failed: %v\n%s", err, output)
+	content := []byte("real registry push and pull through Laravel\n")
+	if client == "container" {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "fixture.txt"), content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\nCOPY fixture.txt /fixture.txt\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		run(nil, "build", "-t", image, dir)
+	} else {
+		run(fixtureRootFS(t, content), "import", "-", image)
 	}
-	if waitAfterLogin > 0 {
-		time.Sleep(waitAfterLogin)
+	run(nil, "push", image)
+	run(nil, "image", "rm", image)
+	if anonymous {
+		run(nil, "logout", registry)
+		loggedIn = false
 	}
+	if beforePull != nil {
+		beforePull()
+	}
+	run(nil, "pull", image)
+	var saved []byte
+	if client == "container" {
+		path := filepath.Join(configDir, "saved.tar")
+		run(nil, "save", "--output", path, image)
+		var err error
+		saved, err = os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		saved = run(nil, "save", image)
+	}
+	verifySavedImage(t, saved, content)
+	t.Logf("%s login, push, remove, pull and content verification passed", client)
+}
+
+func fixtureRootFS(t *testing.T, content []byte) io.Reader {
+	t.Helper()
 	var rootfs bytes.Buffer
 	archive := tar.NewWriter(&rootfs)
-	content := []byte("real Docker push and pull through Laravel\n")
 	if err := archive.WriteHeader(&tar.Header{Name: "fixture.txt", Mode: 0644, Size: int64(len(content))}); err != nil {
 		t.Fatal(err)
 	}
@@ -885,28 +1000,11 @@ func runDockerProtocol(t *testing.T, databasePath string, port int, waitAfterLog
 	if err := archive.Close(); err != nil {
 		t.Fatal(err)
 	}
-	importImage := exec.CommandContext(ctx, "docker", "import", "-", image)
-	importImage.Stdin = &rootfs
-	if output, err := importImage.CombinedOutput(); err != nil {
-		t.Fatalf("docker import: %v\n%s", err, output)
-	}
-	push := exec.CommandContext(ctx, "docker", "push", image)
-	if output, err := push.CombinedOutput(); err != nil {
-		t.Fatalf("docker push: %v\n%s", err, output)
-	}
-	if output, err := exec.CommandContext(ctx, "docker", "image", "rm", image).CombinedOutput(); err != nil {
-		t.Fatalf("docker remove local image: %v\n%s", err, output)
-	}
-	pull := exec.CommandContext(ctx, "docker", "pull", image)
-	pull.Env = append(os.Environ(), "DOCKER_CONFIG="+configDir)
-	output, err := pull.CombinedOutput()
-	if err != nil {
-		t.Fatalf("docker pull: %v\n%s", err, output)
-	}
-	saved, err := exec.CommandContext(ctx, "docker", "save", image).Output()
-	if err != nil {
-		t.Fatal(err)
-	}
+	return &rootfs
+}
+
+func verifySavedImage(t *testing.T, saved, content []byte) {
+	t.Helper()
 	found := false
 	outer := tar.NewReader(bytes.NewReader(saved))
 	for {
@@ -936,9 +1034,8 @@ func runDockerProtocol(t *testing.T, databasePath string, port int, waitAfterLog
 		}
 	}
 	if !found {
-		t.Fatal("pulled Docker image does not contain the original fixture content")
+		t.Fatal("pulled image does not contain the original fixture content")
 	}
-	t.Log("real Docker login, push, remove, pull, and content verification passed")
 }
 
 func eventually(t *testing.T, timeout, interval time.Duration, condition func() bool) bool {

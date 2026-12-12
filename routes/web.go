@@ -9,17 +9,17 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
-	"app/handlers/anonymouspolicy"
-	"app/handlers/audit"
-	authhandlers "app/handlers/auth"
-	"app/handlers/dashboard"
-	"app/handlers/groups"
-	"app/handlers/maintenance"
-	"app/handlers/personalaccesstokens"
-	"app/handlers/repositories"
-	"app/handlers/users"
-	"app/handlers/welcome"
-	appmiddleware "app/middleware"
+	"github.com/eslym/registry-auth/app/handlers/anonymouspolicy"
+	"github.com/eslym/registry-auth/app/handlers/audit"
+	authhandlers "github.com/eslym/registry-auth/app/handlers/auth"
+	"github.com/eslym/registry-auth/app/handlers/dashboard"
+	"github.com/eslym/registry-auth/app/handlers/groups"
+	"github.com/eslym/registry-auth/app/handlers/maintenance"
+	"github.com/eslym/registry-auth/app/handlers/personalaccesstokens"
+	"github.com/eslym/registry-auth/app/handlers/repositories"
+	"github.com/eslym/registry-auth/app/handlers/users"
+	"github.com/eslym/registry-auth/app/handlers/welcome"
+	appmiddleware "github.com/eslym/registry-auth/app/middleware"
 )
 
 func Web(route *routing.Router, cfg *config.Config) {

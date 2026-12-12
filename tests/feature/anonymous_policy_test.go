@@ -1,10 +1,6 @@
 package feature_test
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,8 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,19 +17,13 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/schema"
 
-	"app/database/factories"
-	"app/models"
-	"app/tests"
+	"github.com/eslym/registry-auth/app/models"
+	"github.com/eslym/registry-auth/database/factories"
+	"github.com/eslym/registry-auth/tests"
 )
 
-func TestDockerCanPullAnonymouslyAfterChallengeAndRetry(t *testing.T) {
-	if _, err := exec.LookPath("docker"); err != nil {
-		t.Skip("Docker anonymous protocol validation skipped: docker CLI is unavailable")
-	}
-	if output, err := exec.Command("docker", "info").CombinedOutput(); err != nil {
-		t.Skipf("Docker anonymous protocol validation skipped: daemon unavailable: %s", output)
-	}
-
+func TestRegistryClientCanPullAnonymouslyAfterChallengeAndRetry(t *testing.T) {
+	client := registryClient(t)
 	process := newRegistryProcess(t)
 	databasePath := filepath.Join(process.root, "app.sqlite")
 	seedPATFixture(t, databasePath, "anonymous-client-pat", "anonymous-client-secret", "anonymous-client-user",
@@ -48,97 +36,15 @@ func TestDockerCanPullAnonymouslyAfterChallengeAndRetry(t *testing.T) {
 	if err := model.Create(database.Context(t.Context()), &policy); err != nil {
 		t.Fatal(err)
 	}
-	process.start()
-	process.waitHealthy()
-
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	registryHost := fmt.Sprintf("localhost:%d", mustOriginPort(t, process.origin))
-	image := registryHost + "/public/anonymous-client:roundtrip"
-	configDir := t.TempDir()
-	t.Setenv("DOCKER_CONFIG", configDir)
-	runDocker := func(args ...string) []byte {
-		t.Helper()
-		command := exec.CommandContext(ctx, "docker", args...)
-		command.Env = append(os.Environ(), "DOCKER_CONFIG="+configDir)
-		output, err := command.CombinedOutput()
-		if err != nil {
-			t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, output)
-		}
-		return output
-	}
-	defer func() {
-		_ = exec.Command("docker", "image", "rm", image).Run()
-		_ = exec.Command("docker", "logout", registryHost).Run()
-	}()
-	login := exec.CommandContext(ctx, "docker", "login", "--username", "anonymous-client-pat", "--password-stdin", registryHost)
-	login.Env = append(os.Environ(), "DOCKER_CONFIG="+configDir)
-	login.Stdin = strings.NewReader("anonymous-client-secret")
-	if output, err := login.CombinedOutput(); err != nil {
-		t.Fatalf("docker login: %v\n%s", err, output)
-	}
-
-	var archive bytes.Buffer
-	tarWriter := tar.NewWriter(&archive)
-	content := []byte("anonymous Docker challenge retry content\n")
-	if err := tarWriter.WriteHeader(&tar.Header{Name: "anonymous.txt", Mode: 0644, Size: int64(len(content))}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tarWriter.Write(content); err != nil {
-		t.Fatal(err)
-	}
-	if err := tarWriter.Close(); err != nil {
-		t.Fatal(err)
-	}
-	importImage := exec.CommandContext(ctx, "docker", "import", "-", image)
-	importImage.Stdin = &archive
-	if output, err := importImage.CombinedOutput(); err != nil {
-		t.Fatalf("docker import: %v\n%s", err, output)
-	}
-	runDocker("push", image)
-	runDocker("logout", registryHost)
-	runDocker("image", "rm", image)
-	runDocker("pull", image)
-
-	saved := runDocker("save", image)
-	found := false
-	reader := tar.NewReader(bytes.NewReader(saved))
-	for {
-		_, err := reader.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		entry, err := io.ReadAll(reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if bytes.Contains(entry, content) {
-			found = true
-		}
-		if compressed, err := gzip.NewReader(bytes.NewReader(entry)); err == nil {
-			inflated, err := io.ReadAll(compressed)
-			compressed.Close()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if bytes.Contains(inflated, content) {
-				found = true
-			}
-		}
-	}
-	if !found {
-		t.Fatal("Docker pulled the image without the pushed anonymous fixture content")
-	}
+	host := client.startRegistry(t, process)
+	client.roundTrip(t, host, "public/anonymous-client", "anonymous-client-pat", "anonymous-client-secret", true, nil)
 	anonymousBearers, err := model.Query[models.RegistryAccessToken]().
 		WhereEq("subject", "anonymous").Count(database.Context(t.Context()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if anonymousBearers == 0 {
-		t.Fatal("Docker pull did not issue an anonymous registry bearer after the challenge")
+		t.Fatal("pull did not issue an anonymous registry bearer after the challenge")
 	}
 	if strings.Contains(process.logs(), "anonymous-client-secret") {
 		t.Fatal("operational logs leaked the PAT secret")

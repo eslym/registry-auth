@@ -9,7 +9,7 @@ Consult the installed framework docs (locate via `.agents/skills/writing-laravel
 
 ## Authentication
 
-- Your user model in `models/user.go` implements `auth.Authenticatable` with value-receiver methods `AuthIdentifier() string`, `AuthPassword() string`, and `AuthRememberToken() string`. Preserve the existing ID text in `AuthIdentifier` so sessions and remember cookies remain valid. If using email verification, also implement `auth.MustVerifyEmail`. Always keep `json:"-"` on `Password` and `RememberToken` (and any other secret fields) so they never leak into Inertia props or JSON responses.
+- Your user model in `app/models/user.go` implements `auth.Authenticatable` with value-receiver methods `AuthIdentifier() string`, `AuthPassword() string`, and `AuthRememberToken() string`. Preserve the existing ID text in `AuthIdentifier` so sessions and remember cookies remain valid. If using email verification, also implement `auth.MustVerifyEmail`. Always keep `json:"-"` on `Password` and `RememberToken` (and any other secret fields) so they never leak into Inertia props or JSON responses.
 - `auth.Session[models.User]{}` is appended to `m.Web` in `bootstrap/app.go`. Register one session middleware for one `User` type, and represent roles (like admin) on `User` and check them in policies rather than adding extra guards.
 - Retrieve the signed-in user with `models.CurrentUser(r)` (which returns `nil` for guests). Protect route groups with auth middleware—don't hand-roll session checks inside handlers.
 - Name core auth routes (such as `.Name("login")`) so guest redirects, password resets, and email verification links resolve to the right URLs.
@@ -18,12 +18,12 @@ Consult the installed framework docs (locate via `.agents/skills/writing-laravel
 ## Authorization & Policies
 
 - Authentication is not authorization, and validation is not authorization—always check permissions explicitly on protected actions. Prefer `404` over `403` when cross-tenant isolation should not reveal whether a record exists.
-- Define policies as functions returning `auth.Ability[models.User]` right below the model in `models/<model>.go` (or in `policies/<model>.go` if the project already uses a `policies/` package).
+- Define policies as functions returning `auth.Ability[models.User]` right below the model in `app/models/<model>.go` or in `app/policies/<model>.go`.
 - Return `auth.Allow(condition)` for boolean checks or `auth.Deny("...")` when you need a custom denial message.
 - Check abilities in handlers with `if err := auth.Authorize(r, ...); err != nil { return web.Fail(err) }`, or authorize directly on a form struct via its `Authorize` method.
 
 ```go
-// models/post.go (below the Post struct)
+// app/models/post.go (below the Post struct)
 func UpdatePost(post *Post) auth.Ability[User] {
 	return func(_ context.Context, user *User) error {
 		return auth.Allow(user.ID == post.UserID)

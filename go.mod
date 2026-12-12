@@ -1,6 +1,4 @@
-module app
-
-replace github.com/devhammed/caddy-laravel => ./third_party/caddy-laravel
+module github.com/eslym/registry-auth
 
 go 1.27
 
@@ -10,11 +8,11 @@ require (
 	cel.dev/cel-go v0.32.0
 	github.com/bytemare/opaque v0.18.0
 	github.com/caddyserver/caddy/v2 v2.11.9
-	github.com/devhammed/caddy-laravel v0.1.1
 	github.com/distribution/distribution/v3 v3.1.2
 	github.com/distribution/reference v0.6.0
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
+	github.com/spf13/cobra v1.10.2
 	go.laravel.com v0.3.0
 	google.golang.org/genproto/googleapis/api v0.0.0-20260928230214-8a89bd6388cc
 )
@@ -146,7 +144,6 @@ require (
 	github.com/smallstep/scep v0.0.0-20260331191114-261f960a40d1 // indirect
 	github.com/smallstep/truststore v0.13.0 // indirect
 	github.com/spf13/cast v1.10.0 // indirect
-	github.com/spf13/cobra v1.10.2 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/tailscale/go-winio v0.0.0-20231025203758-c4f33415bf55 // indirect
 	github.com/tailscale/tscert v0.0.0-20251216020129-aea342f6d747 // indirect

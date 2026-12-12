@@ -49,7 +49,7 @@ current scope.
 - [Testing](testing.md): approved boundaries, prerequisites, and verification scope.
 - [Deployment and recovery](operations/deployment-and-recovery.md): configuration, persistence, backups, and recovery.
 - [Registry lifecycle](operations/registry-lifecycle.md): reload ownership and upstream shutdown limits.
-- [Local Caddy lifecycle patch](../third_party/caddy-laravel/README.md): the narrow integration seam and removal condition.
+- [Local Caddy lifecycle patch](../caddy/README.md): the narrow integration seam and removal condition.
 
 The [final port acceptance report](verification/ticket-22-final-acceptance.md)
 records a dated verification run, not a continuously current test result.

@@ -1,7 +1,7 @@
 package routes
 
 import (
-	registryhandlers "app/handlers/registry"
+	registryhandlers "github.com/eslym/registry-auth/app/handlers/registry"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"

@@ -3,7 +3,7 @@ package feature_test
 import (
 	"testing"
 
-	"app/tests"
+	"github.com/eslym/registry-auth/tests"
 )
 
 func TestTheWelcomePageRenders(t *testing.T) {

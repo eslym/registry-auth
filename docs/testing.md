@@ -84,10 +84,15 @@ and successful mutations at changed endpoints. Credential and policy changes
 also need lifecycle and fail-closed regressions, including concurrency where
 relevant.
 
-Docker **or** containerd checks supplement mandatory protocol tests when an
-accessible client/daemon is available. Either suffices; unavailable runtimes
-skip with an explicit reason and do not block the standard suite or merge.
-Passing Docker does not claim independent containerd-client validation.
+Real-client checks supplement the mandatory registry protocol tests. They use
+the first responsive client on `PATH`: Docker, Podman, nerdctl (containerd),
+WSLC (`wslc.exe`), or Apple Container (`container`). Run with `-v -count=1` to
+see which client ran. A failed login or image transfer fails the test. If no
+client is available, only the optional checks skip, with reasons.
+
+Apple Container uses HTTP on loopback for the renewal and anonymous pull
+checks because the HTTPS fixture uses a temporary CA. The embedded Caddy
+HTTPS checks still run; only the optional HTTPS client round trip skips.
 
 Filesystem tests verify application-owned serving and maintenance wiring.
 Startup checks verify supported filesystem/S3 driver registration and

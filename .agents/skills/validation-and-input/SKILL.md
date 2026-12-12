@@ -29,7 +29,7 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"app/models"
+	"github.com/eslym/registry-auth/app/models"
 )
 
 type StorePost struct {

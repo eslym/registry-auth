@@ -19,8 +19,8 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/schema"
 
-	"app/models"
-	"app/services"
+	"github.com/eslym/registry-auth/app/models"
+	"github.com/eslym/registry-auth/app/services"
 )
 
 func TestRegistryPushesProjectDigestTagsAndPlatformRelationships(t *testing.T) {

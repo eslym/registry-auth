@@ -5,8 +5,8 @@ import (
 
 	laravel "go.laravel.com"
 
-	"app/database/factories"
-	"app/models"
+	"github.com/eslym/registry-auth/app/models"
+	"github.com/eslym/registry-auth/database/factories"
 )
 
 var All = []laravel.Seeder{

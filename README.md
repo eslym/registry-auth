@@ -84,7 +84,10 @@ SQLite must be a local file outside the registry content directory.
 Relative SQLite and registry storage paths resolve against Laravel's application
 base path (the project root during development). Set `APP_BASE_PATH` explicitly
 when launching a deployed binary from another directory.
-Create the persistence parent directory, configure Laravel's `APP_KEY`, then run:
+
+`go build .` produces `registry-auth`. The deployment examples use `-o registry-app`
+to name the executable explicitly. Create the persistence parent directory,
+configure Laravel's `APP_KEY`, then run:
 
 ```sh
 go build -o registry-app .
@@ -167,9 +170,8 @@ is unavailable for every write attempt, no durable block marker can be
 guaranteed. In that case the running owner remains blocked, but an unrecorded
 block cannot be recovered automatically after a process restart.
 
-The dedicated Caddy Laravel v0.1.1 module is locally patched **only** to expose an
-application-resource lifecycle hook and idempotent cleanup; see
-`third_party/caddy-laravel/README.md`. Its options factory, directive and request
+The [local Caddy adapter](caddy/README.md) extends Caddy Laravel v0.1.1 with an
+application-resource lifecycle hook and idempotent cleanup. Its options factory, directive and request
 composition are retained. Laravel closes its own pools on cleanup.
 Distribution v3.1.2's supported `Shutdown()` cancels its context but exposes no
 general storage-driver close API or goroutine join. Those upstream limits remain.

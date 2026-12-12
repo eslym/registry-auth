@@ -20,9 +20,9 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/laraveltest"
 
-	"app/bootstrap"
-	"app/opaqueauth"
-	"app/services"
+	"github.com/eslym/registry-auth/app/opaqueauth"
+	"github.com/eslym/registry-auth/app/services"
+	"github.com/eslym/registry-auth/bootstrap"
 )
 
 type httpsApplication struct {

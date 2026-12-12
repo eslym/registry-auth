@@ -9,9 +9,9 @@ Consult the installed framework docs (locate via `.agents/skills/writing-laravel
 
 ## Choosing the Right Primitive
 
-- Use a queued job (`jobs/`) for work that should run off the request goroutine with retries and durability (sending webhooks, processing uploads, generating exports).
-- Use a workflow (`workflows/`) for long-running multi-step processes that span hours or days, sleep between steps, or pause waiting for external callbacks/webhooks.
-- Use events (`events/`) and listeners (`listeners/`) to decouple side effects from a primary action (e.g., `OrderPlaced` triggering receipt email and audit logging).
+- Use a queued job (`app/jobs/`) for work that should run off the request goroutine with retries and durability (sending webhooks, processing uploads, generating exports).
+- Use a workflow (`app/workflows/`) for long-running multi-step processes that span hours or days, sleep between steps, or pause waiting for external callbacks/webhooks.
+- Use events (`app/events/`) and listeners (`app/listeners/`) to decouple side effects from a primary action (e.g., `OrderPlaced` triggering receipt email and audit logging).
 - Use `r.Background(...)` or `tasks.md` for lightweight in-process background work that does not need crash durability or retries.
 
 ## Critical Footguns & Conventions
@@ -21,11 +21,11 @@ Consult the installed framework docs (locate via `.agents/skills/writing-laravel
 - Tag model fields on a job with `queue:"model"` to store only the model's ID and re-fetch fresh data when the worker runs; otherwise carry plain JSON-serializable values or IDs (never database connections or `*web.Request`).
 - When using database-backed queues or workflows, register `queue.CreateTables` or `workflow.CreateTables` in `database/migrations/migrations.go` (new applications do not include workflow tables by default).
 - In workflows, keep `Handle(run *workflow.Run) error` deterministic across replays: wrap every side effect or non-deterministic read inside `run.Do` / `run.Step` and suspend with `run.Sleep(...)` or waits—never block a worker goroutine with `time.Sleep`.
-- Keep scheduled callbacks in `commands/schedule.go` thin: dispatch a job or call an action function so the underlying logic can be tested directly with `client.Attempt` or `client.Context()` without running `schedule:run`.
+- Keep scheduled callbacks in `app/commands/schedule.go` thin: dispatch a job or call an action function so the underlying logic can be tested directly with `client.Attempt` or `client.Context()` without running `schedule:run`.
 - Remember that tests route all jobs to the `sync` connection by default unless faked with `queued := queuetest.New(client)`.
 
 ```go
-// jobs/process_podcast.go
+// app/jobs/process_podcast.go
 package jobs
 
 import (
@@ -33,8 +33,8 @@ import (
 
 	"go.laravel.com/model"
 
-	"app/actions"
-	"app/models"
+	"github.com/eslym/registry-auth/app/actions"
+	"github.com/eslym/registry-auth/app/models"
 )
 
 type ProcessPodcast struct {

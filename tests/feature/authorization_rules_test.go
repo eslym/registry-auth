@@ -6,10 +6,10 @@ import (
 
 	"go.laravel.com/db"
 
-	"app/database/factories"
-	"app/models"
-	"app/registry"
-	"app/tests"
+	"github.com/eslym/registry-auth/app/models"
+	"github.com/eslym/registry-auth/app/registry"
+	"github.com/eslym/registry-auth/database/factories"
+	"github.com/eslym/registry-auth/tests"
 )
 
 func TestAdministratorsCanPersistOrderedUserAuthorizationRules(t *testing.T) {

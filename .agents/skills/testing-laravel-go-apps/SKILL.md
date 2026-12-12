@@ -45,10 +45,10 @@ import (
 	"go.laravel.com/mailtest"
 	"go.laravel.com/queuetest"
 
-	"app/database/factories"
-	"app/jobs"
-	"app/mails"
-	"app/tests"
+	"github.com/eslym/registry-auth/app/jobs"
+	"github.com/eslym/registry-auth/app/mails"
+	"github.com/eslym/registry-auth/database/factories"
+	"github.com/eslym/registry-auth/tests"
 )
 
 func TestUsersCanCreateAPost(t *testing.T) {

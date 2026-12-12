@@ -4,7 +4,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
-	"app/models"
+	"github.com/eslym/registry-auth/app/models"
 )
 
 func Channels(channel *routing.Channels) {

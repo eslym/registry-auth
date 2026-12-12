@@ -15,9 +15,9 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/schema"
 
-	"app/database/factories"
-	"app/models"
-	"app/services"
+	"github.com/eslym/registry-auth/app/models"
+	"github.com/eslym/registry-auth/app/services"
+	"github.com/eslym/registry-auth/database/factories"
 )
 
 func TestAuthorizedBrowserCanRemoveTagWithoutDeletingStoredManifest(t *testing.T) {

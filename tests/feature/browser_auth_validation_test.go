@@ -7,9 +7,9 @@ import (
 
 	"go.laravel.com/laraveltest"
 
-	"app/actions"
-	"app/registry"
-	"app/tests"
+	"github.com/eslym/registry-auth/app/actions"
+	"github.com/eslym/registry-auth/app/registry"
+	"github.com/eslym/registry-auth/tests"
 )
 
 func TestLoginRequestValidatesEmailAndProtocolMessage(t *testing.T) {

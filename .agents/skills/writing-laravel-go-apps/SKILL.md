@@ -47,33 +47,35 @@ Write idiomatic Go guided by Laravel's emphasis on clarity and developer ergonom
 - Use single blank lines like paragraphs to separate logical phases (setup, guards, main work, final return), keeping tightly related lines together and avoiding blank lines immediately inside blocks.
 - Use comments sparingly—almost never. Let clear names and small functions explain the code; never write comments that narrate what a block does. When a rare `//` implementation comment is genuinely warranted for a non-obvious *why* (such as an external API quirk or subtle invariant), prefer a concise single line ending with `...`.
 - Be disciplined about creating new folders and files—split a file or package when it holds distinct responsibilities, not when it crosses a line count, and remember Go doesn't require one type per file:
-  - Keep a model's authorization abilities and model-specific enums right in the model's file (e.g., `models/post.go`) unless the project already uses a separate `policies/` package, and keep factories in `database/factories/`.
+  - Keep model-specific enums in the model file. Define abilities there or in `app/policies/`. Keep factories in `database/factories/`.
   - Group related events by domain in a single file; if an app only has a handful of events or listeners, keeping them in one `events` or `listeners` file is completely fine. Split into domain files only when a file actually grows large.
-  - Stick to the skeleton's directory structure and organize neatly by domain; don't create unsolicited documentation files.
+  - Follow the project's directory structure and organize by domain.
 
 ### Where Things Live
 
 | Thing | Location |
 | --- | --- |
 | Routes & rate limiters | `routes/` (`web.go`, `api.go`, `channels.go`), or `bootstrap/app.go` for global rate limiters |
-| Resource handlers | `handlers/` (one package per cohesive domain) |
-| Reusable HTTP middleware | `middleware/` (alias the import if a file also imports `go.laravel.com/middleware`) |
-| Custom validation rules | Inline with `rule.Func` or in the handler package if used once; `rules/` if reused |
-| Models, policies & factories | `models/` (keep model-specific enums and policies in the model file, or `policies/` if used); `database/factories/` for factories |
-| Reusable domain actions | `actions/` (group related actions by domain file, e.g., `actions/posts.go`, `actions/billing.go`) |
-| Queued jobs & job middleware | `jobs/` |
-| Workflows | `workflows/` |
-| Mailables | `mails/` |
-| Notifications | `notifications/` |
-| Events & listeners | `events/` and `listeners/` |
-| Feature flags | `features/` |
-| Console commands & schedule | `commands/` (`commands/schedule.go` for the schedule) |
-| Application service wiring | `services/services.go` |
-| Shared value objects, enums, custom errors & custom drivers | `support/` (organized by domain when needed, e.g., `support/billing/`) |
+| Resource handlers | `app/handlers/` (one package per cohesive domain) |
+| Reusable HTTP middleware | `app/middleware/` (alias the import if a file also imports `go.laravel.com/middleware`) |
+| Custom validation rules | Inline with `rule.Func` or in the handler package if used once; `app/rules/` if reused |
+| Models, policies & factories | `app/models/`, `app/policies/`, `database/factories/` |
+| Reusable domain actions | `app/actions/` (group related actions by domain file) |
+| Queued jobs & job middleware | `app/jobs/` |
+| Workflows | `app/workflows/` |
+| Mailables | `app/mails/` |
+| Notifications | `app/notifications/` |
+| Events & listeners | `app/events/` and `app/listeners/` |
+| Feature flags | `app/features/` |
+| Console commands & schedule | `app/commands/` (`app/commands/schedule.go` for the schedule) |
+| Application service wiring | `app/services/services.go` |
+| Registry and OPAQUE integration | `app/registry/`, `app/opaqueauth/` |
+| Caddy adapter | `caddy/` |
+| Shared value objects, enums, custom errors & custom drivers | `app/support/` (organized by domain when needed) |
 
 ## 3. Resource-Oriented, Lean Handlers
 
-Organize `handlers/` by cohesive domain, grouping related operations in focused
+Organize `app/handlers/` by cohesive domain, grouping related operations in focused
 files. Use standard CRUD actions where they clearly describe the operation:
 
 - `Index` — list resources
@@ -100,7 +102,7 @@ A handler should read like a short summary of the HTTP exchange:
 3. Perform the action—a model operation, a focused domain function/service via `services.From(r)`, or dispatching a job/event/mail.
 4. Return the response—`inertia.Render(...)`, `web.Redirect(...)`, or `web.JSON(...)`, using `web.Fail(err)` or `web.Abort(status)` on failure.
 
-Push reusable multi-step domain operations into plain functions in `actions/` (grouped by domain file, e.g., `actions/posts.go`, `actions/billing.go`), and push external API calls or slow side effects into jobs (`jobs/`) or services (`services/`) rather than growing handler bodies.
+Put reusable multi-step operations in `app/actions/` and external API calls or slow side effects in `app/jobs/` or `app/services/`.
 
 ```go
 package posts
@@ -112,7 +114,7 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"app/models"
+	"github.com/eslym/registry-auth/app/models"
 )
 
 type NewPost struct {
@@ -156,7 +158,7 @@ file, take `context.Context` first, and use a direct function rather than an
 empty wrapper struct:
 
 ```go
-// actions/posts.go
+// app/actions/posts.go
 package actions
 
 import (
@@ -166,8 +168,8 @@ import (
 	"go.laravel.com/event"
 	"go.laravel.com/model"
 
-	"app/events"
-	"app/models"
+	"github.com/eslym/registry-auth/app/events"
+	"github.com/eslym/registry-auth/app/models"
 )
 
 func PublishPost(ctx context.Context, post *models.Post) error {
@@ -201,7 +203,7 @@ func Store(r *web.Request) *web.Response {
 
 ## 4. Organizing Scheduled Work & Background Jobs
 
-Keep scheduled task callbacks thin: point the scheduler in `commands/` at a job or a plain function/service method so the underlying logic can be invoked and tested directly without going through the scheduler.
+Keep scheduled task callbacks thin: point the scheduler in `app/commands/` at a job or a plain function/service method so the underlying logic can be invoked and tested directly without going through the scheduler.
 
 ## 5. Queries, Security & Framework Idioms
 
@@ -211,4 +213,4 @@ Keep scheduled task callbacks thin: point the scheduler in `commands/` at a job 
 - Handlers return `*web.Response` and fail with `web.Fail(err)` or `web.Abort(status)`. Code below handlers returns errors wrapped with `fmt.Errorf("...: %w", err)`.
 - Always read the current time via `date.Now(ctx)` (not `time.Now()`) so tests can control time with `client.Travel(...)`.
 - Add `json` tags on decoded structs (`encoding/json/v2` uses exact field matching).
-- Wire routes, middleware, database drivers, migrations, seeders, commands, schedule, listeners, jobs, and services explicitly in `bootstrap/app.go` and `services/services.go`.
+- Wire routes, middleware, database drivers, migrations, seeders, commands, schedule, listeners, jobs, and services explicitly in `bootstrap/app.go` and `app/services/services.go`.

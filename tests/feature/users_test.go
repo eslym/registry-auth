@@ -12,9 +12,9 @@ import (
 	"go.laravel.com/model"
 	"go.laravel.com/webtest"
 
-	"app/database/factories"
-	"app/models"
-	"app/tests"
+	"github.com/eslym/registry-auth/app/models"
+	"github.com/eslym/registry-auth/database/factories"
+	"github.com/eslym/registry-auth/tests"
 )
 
 func TestAdministratorsProvisionUsersAndOrdinaryUsersCannotManageAccounts(t *testing.T) {

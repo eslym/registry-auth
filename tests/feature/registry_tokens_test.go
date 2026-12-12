@@ -7,7 +7,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/laraveltest"
 
-	"app/tests"
+	"github.com/eslym/registry-auth/tests"
 )
 
 func TestTokenControllerValidatesRequestsWithoutRegistryDispatch(t *testing.T) {

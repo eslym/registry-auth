@@ -1,4 +1,5 @@
-/app
+/registry-auth
+/registry-app
 /node_modules
 /.vite
 /public/build

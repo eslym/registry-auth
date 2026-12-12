@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"app/database/factories"
-	"app/models"
-	"app/services"
-	"app/tests"
+	"github.com/eslym/registry-auth/app/models"
+	"github.com/eslym/registry-auth/app/services"
+	"github.com/eslym/registry-auth/database/factories"
+	"github.com/eslym/registry-auth/tests"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 )

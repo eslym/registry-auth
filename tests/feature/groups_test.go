@@ -7,10 +7,10 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 
-	"app/database/factories"
-	"app/models"
-	"app/registry"
-	"app/tests"
+	"github.com/eslym/registry-auth/app/models"
+	"github.com/eslym/registry-auth/app/registry"
+	"github.com/eslym/registry-auth/database/factories"
+	"github.com/eslym/registry-auth/tests"
 )
 
 func TestAdministratorsCanCreateGroupsOrderMembershipsAndPreviewEffectiveAccess(t *testing.T) {

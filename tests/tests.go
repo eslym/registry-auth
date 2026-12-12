@@ -6,8 +6,8 @@ import (
 
 	"go.laravel.com/laraveltest"
 
-	"app/bootstrap"
-	"app/opaqueauth"
+	"github.com/eslym/registry-auth/app/opaqueauth"
+	"github.com/eslym/registry-auth/bootstrap"
 )
 
 func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {

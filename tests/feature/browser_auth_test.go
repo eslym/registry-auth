@@ -17,8 +17,8 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/vite"
 
-	"app/database/factories"
-	"app/tests"
+	"github.com/eslym/registry-auth/database/factories"
+	"github.com/eslym/registry-auth/tests"
 )
 
 func TestBrowserAuthenticationResponsesAreNotStored(t *testing.T) {

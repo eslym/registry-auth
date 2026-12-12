@@ -18,4 +18,4 @@ Registry configuration changes require a controlled process restart while an
 owner is active. Cleanup coordinates application-owned work and uses supported
 upstream shutdown APIs without claiming a general dependency goroutine join
 or bounded shutdown duration. See [lifecycle limits](../operations/registry-lifecycle.md)
-and the [local Caddy lifecycle patch](../../third_party/caddy-laravel/README.md).
+and the [local Caddy lifecycle patch](../../caddy/README.md).

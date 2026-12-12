@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	caddylaravel "github.com/devhammed/caddy-laravel"
+	caddylaravel "github.com/eslym/registry-auth/caddy"
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
@@ -17,17 +17,17 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
-	"app/commands"
-	"app/database/migrations"
-	"app/database/schema"
-	"app/database/seeders"
-	"app/jobs"
-	"app/listeners"
-	appmiddleware "app/middleware"
-	"app/models"
-	"app/resources"
-	"app/routes"
-	"app/services"
+	"github.com/eslym/registry-auth/app/commands"
+	"github.com/eslym/registry-auth/app/jobs"
+	"github.com/eslym/registry-auth/app/listeners"
+	appmiddleware "github.com/eslym/registry-auth/app/middleware"
+	"github.com/eslym/registry-auth/app/models"
+	"github.com/eslym/registry-auth/app/services"
+	"github.com/eslym/registry-auth/database/migrations"
+	"github.com/eslym/registry-auth/database/schema"
+	"github.com/eslym/registry-auth/database/seeders"
+	"github.com/eslym/registry-auth/resources"
+	"github.com/eslym/registry-auth/routes"
 )
 
 func Options() laravel.Options {
