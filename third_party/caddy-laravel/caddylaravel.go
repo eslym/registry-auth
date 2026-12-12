@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/caddyserver/caddy/v2"
@@ -39,17 +41,42 @@ func init() {
 		CobraFunc: func(cmd *cobra.Command) {
 			cmd.DisableFlagParsing = true
 			cmd.Args = cobra.ArbitraryArgs
-			cmd.Run = func(cmd *cobra.Command, args []string) {
+			cmd.RunE = func(cmd *cobra.Command, args []string) error {
 				if len(args) == 0 {
 					args = []string{"list"}
 				}
 				originalArgs := os.Args
 				defer func() { os.Args = originalArgs }()
 				os.Args = append([]string{originalArgs[0]}, args...)
+				if appLifecycle != nil && servesHTTP(args) {
+					var handler Laravel
+					if err := handler.provision(cmd.Context(), optionsFactory()); err != nil {
+						return err
+					}
+					return errors.Join(handler.app.Run(cmd.Context()), handler.Cleanup())
+				}
 				laravel.Run(optionsFactory())
+				return nil
 			}
 		},
 	})
+}
+
+func servesHTTP(args []string) bool {
+	if slices.Contains(args, "--help") || slices.Contains(args, "-help") || slices.Contains(args, "-h") {
+		return false
+	}
+	for _, arg := range args {
+		if !strings.HasPrefix(arg, "-") {
+			return arg == "serve"
+		}
+		// Laravel defaults to serve when a server option precedes the command...
+		name, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if name == "host" || name == "port" {
+			return true
+		}
+	}
+	return true
 }
 
 func parseLaravel(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandler, error) {
@@ -76,6 +103,10 @@ func (l *Laravel) Provision(ctx caddy.Context) error {
 	options := optionsFactory()
 	options.Logger = ctx.Slogger()
 	l.logger = options.Logger
+	return l.provision(ctx, options)
+}
+
+func (l *Laravel) provision(ctx context.Context, options laravel.Options) error {
 	app, err := laravel.New(options)
 	if err != nil {
 		return fmt.Errorf("unable to provision handler: %w", err)
@@ -97,7 +128,7 @@ func (l *Laravel) Cleanup() error {
 		}
 		if l.app != nil {
 			l.closeErr = errors.Join(l.closeErr, l.app.Close())
-			if l.closeErr == nil {
+			if l.closeErr == nil && l.logger != nil {
 				l.logger.Info("Laravel application closed")
 			}
 		}

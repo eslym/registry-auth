@@ -166,16 +166,21 @@ func newRegistryProcess(t *testing.T) *registryProcess {
 
 func (p *registryProcess) start(extra ...string) {
 	p.t.Helper()
+	args := []string{"run", "--config", p.configPath}
+	if filepath.Ext(p.configPath) != ".json" {
+		args = append(args, "--adapter", "caddyfile")
+	}
+	p.startCommand(args, extra...)
+}
+
+func (p *registryProcess) startCommand(args []string, extra ...string) {
+	p.t.Helper()
 	p.logPath = filepath.Join(p.root, fmt.Sprintf("process-%d.log", time.Now().UnixNano()))
 	log, err := os.Create(p.logPath)
 	if err != nil {
 		p.t.Fatal(err)
 	}
 	p.log = log
-	args := []string{"run", "--config", p.configPath}
-	if filepath.Ext(p.configPath) != ".json" {
-		args = append(args, "--adapter", "caddyfile")
-	}
 	p.command = exec.Command(p.binary, args...)
 	p.command.Env = append(append([]string{}, p.env...), extra...)
 	p.command.Stdout, p.command.Stderr = log, log

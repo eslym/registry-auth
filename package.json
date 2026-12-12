@@ -3,8 +3,8 @@
     "type": "module",
     "scripts": {
         "dev": "concurrently --kill-others --names server,queue,vite --prefix-colors blue,green,magenta \"bun run dev:server\" \"bun run dev:queue\" \"bun run dev:vite\"",
-        "dev:server": "go run github.com/air-verse/air@v1.67.4",
-        "dev:queue": "go run github.com/air-verse/air@v1.67.4 -tmp_dir storage/framework/air-queue -build.args_bin queue:work",
+        "dev:server": "go run github.com/air-verse/air@v1.67.4 -build.args_bin laravel serve",
+        "dev:queue": "go run github.com/air-verse/air@v1.67.4 -tmp_dir storage/framework/air-queue -build.args_bin laravel queue:work",
         "dev:vite": "vp dev",
         "build": "vp build",
         "build:ssr": "vp build && vp build --ssr",

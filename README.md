@@ -79,8 +79,11 @@ for detailed boundaries and dated evidence.
   redirect to upstream presigned S3 URLs, so clients need access to that endpoint.
 
 Both Distribution drivers are explicitly registered. Configuration is validated
-during Caddy provisioning; driver-construction failures become startup errors.
-SQLite must be an absolute local path outside the registry content directory.
+during Caddy provisioning or `laravel serve`; driver-construction failures become startup errors.
+SQLite must be a local file outside the registry content directory.
+Relative SQLite and registry storage paths resolve against Laravel's application
+base path (the project root during development). Set `APP_BASE_PATH` explicitly
+when launching a deployed binary from another directory.
 Create the persistence parent directory, configure Laravel's `APP_KEY`, then run:
 
 ```sh
@@ -88,6 +91,18 @@ go build -o registry-app .
 ./registry-app laravel migrate --force
 ./registry-app run --config Caddyfile --adapter caddyfile
 ```
+
+For local development, use these settings in `.env`:
+
+```dotenv
+APP_PUBLIC_ORIGIN=http://localhost:8000
+DATABASE_URL=sqlite:./storage/app/database.sqlite
+REGISTRY_STORAGE_PATH=storage/app/registry
+```
+
+After configuring keys and running
+migrations, use `bun run dev` or `go run . laravel serve` for HTTP alone.
+An unauthenticated `GET /v2/` should return `401` with a local Bearer challenge.
 
 Before serving traffic or bootstrapping the first administrator, generate and
 persist `AUTH_OPAQUE_SERVER_SETUP` in the deployment environment or `.env`:

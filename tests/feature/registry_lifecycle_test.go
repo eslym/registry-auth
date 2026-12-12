@@ -121,6 +121,32 @@ func TestRegistryTokenLifetimeIsConfigurable(t *testing.T) {
 	}
 }
 
+func TestRegistryLaravelServe(t *testing.T) {
+	p := newRegistryProcess(t)
+	port := strconv.Itoa(freePort(t))
+	p.origin = "http://127.0.0.1:" + port
+	p.startCommand([]string{"laravel", "serve"}, "SERVER_HOST=127.0.0.1", "SERVER_PORT="+port, "APP_PUBLIC_ORIGIN="+p.origin,
+		"APP_BASE_PATH="+p.root, "DATABASE_URL=sqlite:./app.sqlite", "REGISTRY_STORAGE_PATH=storage/content")
+	p.waitHealthy()
+	if info, err := os.Stat(filepath.Join(p.root, "storage", "content")); err != nil || !info.IsDir() {
+		t.Fatalf("registry content directory missing under application base path: %v", err)
+	}
+
+	response, err := p.client.Get(p.origin + "/v2/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	challenge := response.Header.Get("WWW-Authenticate")
+	if response.StatusCode != http.StatusUnauthorized || !strings.Contains(challenge, p.origin+"/api/token") {
+		t.Fatalf("expected local registry challenge, got %d %q", response.StatusCode, challenge)
+	}
+	p.stop()
+	if !strings.Contains(p.logs(), "registry owner stopped") {
+		t.Fatal("development server did not release the registry")
+	}
+}
+
 func TestRegistryProcessReloadAndShutdown(t *testing.T) {
 	process := newRegistryProcess(t)
 	clock := tests.New(t)
@@ -820,6 +846,8 @@ func TestRegistryStartupRejectsInvalidStorageSettings(t *testing.T) {
 		{"unsafe S3 endpoint", []string{"REGISTRY_STORAGE=s3", "REGISTRY_S3_BUCKET=fixture", "REGISTRY_S3_REGION=us-east-1", "REGISTRY_S3_ENDPOINT=http://example.com"}, "S3 endpoint must be an HTTPS URL"},
 		{"incomplete S3 credentials", []string{"REGISTRY_STORAGE=s3", "REGISTRY_S3_BUCKET=fixture", "REGISTRY_S3_REGION=us-east-1", "REGISTRY_S3_ACCESS_KEY=only-one", "REGISTRY_S3_SECRET_KEY="}, "keys must be provided together"},
 		{"shared persistence boundary", []string{"REGISTRY_STORAGE_PATH=" + process.root}, "database must be separate"},
+		{"relative overlap", []string{"APP_BASE_PATH=" + process.root, "DATABASE_URL=sqlite:./app.sqlite", "REGISTRY_STORAGE_PATH=content/.."}, "database must be separate"},
+		{"empty storage path", []string{"REGISTRY_STORAGE_PATH="}, "registry storage path"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			process.start(scenario.env...)

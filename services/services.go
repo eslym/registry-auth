@@ -37,7 +37,8 @@ func New(env *config.Env, app *laravel.App) Services {
 			S3Endpoint:    env.String("REGISTRY_S3_ENDPOINT", ""),
 			S3AccessKey:   env.String("REGISTRY_S3_ACCESS_KEY", ""),
 			S3SecretKey:   env.String("REGISTRY_S3_SECRET_KEY", ""),
-		}}
+		}.ResolvePaths(app.Config().App.BasePath),
+	}
 }
 
 func (s *Services) Start(ctx context.Context) (io.Closer, error) {

@@ -63,6 +63,27 @@ type Config struct {
 	TokenLifetime time.Duration
 }
 
+func (c Config) ResolvePaths(base string) Config {
+	if c.Storage == "filesystem" && c.StoragePath != "" && !filepath.IsAbs(c.StoragePath) {
+		c.StoragePath = filepath.Join(base, c.StoragePath)
+	}
+	path, suffix := c.sqlitePath()
+	if path != "" && path != ":memory:" && !filepath.IsAbs(path) {
+		c.DatabaseURL = "sqlite:" + filepath.Join(base, path) + suffix
+	}
+	return c
+}
+
+func (c Config) sqlitePath() (path, suffix string) {
+	raw, ok := strings.CutPrefix(c.DatabaseURL, "sqlite:")
+	if !ok {
+		return "", ""
+	}
+	raw = strings.TrimPrefix(raw, "//")
+	path, _, _ = strings.Cut(raw, "?")
+	return path, raw[len(path):]
+}
+
 func (c Config) Validate() error {
 	if len(c.HTTPSecret) < 32 {
 		return fmt.Errorf("registry HTTP secret must contain at least 32 bytes")
@@ -73,15 +94,16 @@ func (c Config) Validate() error {
 	if err := ValidatePublicOrigin(c.ExternalURL); err != nil {
 		return err
 	}
-	if !strings.HasPrefix(c.DatabaseURL, "sqlite:") || !filepath.IsAbs(strings.TrimPrefix(c.DatabaseURL, "sqlite:")) {
-		return fmt.Errorf("registry requires an absolute SQLite application database URL")
+	dbPath, _ := c.sqlitePath()
+	if !filepath.IsAbs(dbPath) {
+		return fmt.Errorf("registry requires a SQLite application database file")
 	}
 	switch c.Storage {
 	case "filesystem":
 		if !filepath.IsAbs(c.StoragePath) || filepath.Clean(c.StoragePath) == "/" {
-			return fmt.Errorf("registry storage path must be absolute and not root")
+			return fmt.Errorf("registry storage path must resolve to a non-root directory")
 		}
-		dbPath := filepath.Clean(strings.TrimPrefix(c.DatabaseURL, "sqlite:"))
+		dbPath = filepath.Clean(dbPath)
 		root := filepath.Clean(c.StoragePath)
 		if dbPath == root || strings.HasPrefix(dbPath, root+string(filepath.Separator)) {
 			return fmt.Errorf("application database must be separate from registry content")

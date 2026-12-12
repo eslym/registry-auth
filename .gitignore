@@ -7,3 +7,5 @@
 .env
 /storage/framework/air
 /storage/framework/air-queue
+/storage/app/database.sqlite*
+/storage/app/registry/
