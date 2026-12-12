@@ -17,6 +17,38 @@ for accepted decisions, [the glossary](GLOSSARY.md) for domain vocabulary, and
 [testing](docs/testing.md) for checkout prerequisites and verification scope.
 Agent guidance lives in [AGENTS.md](AGENTS.md).
 
+## Compatibility with the PHP application
+
+This Go rewrite is a new implementation, not a drop-in upgrade or a
+backward-compatible replacement for the PHP application on `main`. The PHP
+source was used as a product reference; matching its features does not imply
+that its stored data, credentials, configuration, or integrations can be reused.
+
+- **No in-place data upgrade:** the Go app uses a fresh SQLite schema and
+  separate Distribution content storage. There is no importer for the PHP
+  database, users, groups, policies, audit history, or registry state. Back up
+  and plan any data conversion separately before switching deployments.
+- **Credentials do not carry over:** PHP password hashes, PAT identifiers and
+  secrets, sessions, and token state are not imported or accepted. Browser users
+  must enroll again with Go's OPAQUE flow; the Go server setup value is also
+  serialized differently from Serenity's PHP setup value. Existing PHP
+  enrollment/setup material cannot be reused.
+- **Token flows differ:** registry token issuance requires a PAT, not an account
+  password; registry access tokens are short-lived opaque bearers, and refresh
+  tokens are not issued or accepted.
+- **Deployment and integration differ:** this app embeds Distribution in the
+  Laravel Go/Caddy process and uses the Go configuration documented below.
+  PHP-specific environment variables, services, database configuration, routes,
+  and custom Inertia adapter integrations are not a compatibility interface.
+  Server-side rendering is out of scope.
+- **The interface is not a visual clone:** product areas are ported, but pages
+  and navigation differ from PHP; pixel-level or behavioral parity is not
+  promised.
+
+See [deployment exclusions](docs/operations/deployment-and-recovery.md#explicit-exclusions)
+and the [port acceptance report](docs/verification/ticket-22-final-acceptance.md)
+for detailed boundaries and dated evidence.
+
 ## Configuration and startup
 
 - `DATABASE_URL=sqlite:/var/lib/registry-auth/app.sqlite`
