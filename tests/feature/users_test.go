@@ -68,6 +68,7 @@ func TestConcurrentAdministrationCannotRemoveEveryEnabledAdministrator(t *testin
 			first := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 			second := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 
+			// Release both requests together without forcing authorization or transaction overlap.
 			start := make(chan struct{})
 			var responses [2]*webtest.Response
 			var requests sync.WaitGroup
@@ -118,13 +119,17 @@ func TestConcurrentAdministrationCannotRemoveEveryEnabledAdministrator(t *testin
 func changeAdministrator(client *laraveltest.Client, target *models.User, operation string) *webtest.Response {
 	path := "/admin/users/" + strconv.FormatInt(target.ID, 10)
 	client = client.WithoutRedirects()
-	if operation == "delete" {
+	switch operation {
+	case "delete":
 		return client.DeleteJSON(path)
+	case "disable", "demote":
+		return client.PutJSON(path, map[string]any{
+			"name": target.Name, "email": target.Email,
+			"administrator": operation == "disable", "disabled": operation == "disable",
+		})
+	default:
+		panic("unknown administrator change: " + operation)
 	}
-	return client.PutJSON(path, map[string]any{
-		"name": target.Name, "email": target.Email,
-		"administrator": operation != "demote", "disabled": operation == "disable",
-	})
 }
 
 func TestEnrollmentInvitationsAreOneTimeAndRotateUnusedLinks(t *testing.T) {

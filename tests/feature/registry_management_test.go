@@ -70,6 +70,8 @@ func TestAuthorizedBrowserCanRemoveTagWithoutDeletingStoredManifest(t *testing.T
 
 func TestBrowserManifestDeletionUsesRegistryServiceAndRemovesItsTag(t *testing.T) {
 	app := newHTTPSApplication(t)
+	deletedAt := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	app.clock.TravelTo(deletedAt.Add(-time.Minute))
 	seedPATFixture(t, app.databasePath, "manifest-manager", "manifest-secret", "manifest-manager@example.test",
 		"repository:public/app:pull,push,delete", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
 	token := issueManagementBearer(t, app, "manifest-manager", "manifest-secret")
@@ -80,6 +82,7 @@ func TestBrowserManifestDeletionUsesRegistryServiceAndRemovesItsTag(t *testing.T
 		t.Fatal(err)
 	}
 
+	app.clock.TravelTo(deletedAt)
 	app.clock.ActingAs(&user).Post("/repository-manifests/delete", url.Values{
 		"repository": {"public/app"},
 		"digest":     {digest},
@@ -94,14 +97,14 @@ func TestBrowserManifestDeletionUsesRegistryServiceAndRemovesItsTag(t *testing.T
 	if !eventually(t, 5*time.Second, 20*time.Millisecond, func() bool {
 		manifest, err := model.Query[models.RegistryManifest]().
 			WhereEq("repository", "public/app").WhereEq("digest", digest).First(database.Context(t.Context()))
-		return err == nil && manifest.DeletedAt != nil
+		return err == nil && manifest.DeletedAt != nil && manifest.ObservedAt.Equal(deletedAt)
 	}) {
 		t.Fatal("manifest deletion was not reflected in the browsing projection")
 	}
 	if !eventually(t, 5*time.Second, 20*time.Millisecond, func() bool {
 		tag, err := model.Query[models.RegistryTag]().
 			WhereEq("repository", "public/app").WhereEq("tag", "latest").First(database.Context(t.Context()))
-		return err == nil && tag.DeletedAt != nil
+		return err == nil && tag.DeletedAt != nil && tag.ObservedAt.Equal(deletedAt)
 	}) {
 		t.Fatal("manifest deletion left its tag in the browsing projection")
 	}

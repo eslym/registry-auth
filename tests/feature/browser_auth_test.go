@@ -62,10 +62,19 @@ func testSessionIdleLifetime(t *testing.T, env map[string]string, lifetime time.
 	p.clock.FreezeSecond()
 	output := p.clock.Command("admin:bootstrap --email=admin@example.test").AssertSuccessful().Stdout
 	// Cross the original deadline after refreshing, then idle for a full lifetime.
-	advances := []time.Duration{lifetime - time.Second, 2 * time.Second, lifetime + time.Second}
-	runPATScript(t, "pats-protocol.ts", p.origin, invitationToken(t, output), "session-expiry", func() {
-		p.clock.Travel(advances[0])
-		advances = advances[1:]
+	advances := map[string]time.Duration{
+		"BEFORE_IDLE_DEADLINE":    lifetime - time.Second,
+		"AFTER_ORIGINAL_DEADLINE": 2 * time.Second,
+		"AFTER_IDLE_DEADLINE":     lifetime + time.Second,
+	}
+	runPATScript(t, "pats-protocol.ts", p.origin, invitationToken(t, output), "session-expiry", func(step string) {
+		advance, ok := advances[step]
+		if !ok {
+			t.Errorf("unexpected session checkpoint %q", step)
+			return
+		}
+		p.clock.Travel(advance)
+		delete(advances, step)
 	})
 	if len(advances) != 0 {
 		t.Fatal("session expiry checkpoints incomplete")

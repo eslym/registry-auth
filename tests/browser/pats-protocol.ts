@@ -67,7 +67,7 @@ async function login(password: string) {
     });
     return finish ? post('/login/finish', { tx: challenge.tx, value: finish.finishLoginRequest }) : null;
 }
-async function runProtocol() {
+async function enrollAndLogin() {
     await browser.get('/enroll');
     const start = opaque.client.startRegistration({ password });
     const response = await post('/enroll/begin', {
@@ -89,19 +89,20 @@ async function runProtocol() {
     assert.equal(enrolled.status(), 200, await enrolled.text());
     const loggedIn = await proveCredential('/login/begin', '/login/finish');
     assert.equal(loggedIn.status(), 200, await loggedIn.text());
-    if (process.env.TEST_SCENARIO === 'session-expiry') {
-        const dashboard = async () => browser.get('/dashboard', { maxRedirects: 0 });
-        assert.equal((await dashboard()).status(), 200, 'authenticated dashboard');
-        await checkpoint('SESSION_ACTIVE');
-        assert.equal((await dashboard()).status(), 200, 'session remains active just before expiry');
-        await checkpoint('SESSION_ACTIVE');
-        assert.equal((await dashboard()).status(), 200, 'activity extends the original idle deadline');
-        await checkpoint('SESSION_ACTIVE');
-        const expired = await dashboard();
-        assert.equal(expired.status(), 302, 'idle session loses dashboard access');
-        assert.equal(new URL(expired.headers().location, process.env.TEST_ORIGIN).pathname, '/login');
-        return;
-    }
+}
+async function checkSessionExpiry() {
+    const dashboard = () => browser.get('/dashboard', { maxRedirects: 0 });
+    assert.equal((await dashboard()).status(), 200, 'authenticated dashboard');
+    await checkpoint('BEFORE_IDLE_DEADLINE');
+    assert.equal((await dashboard()).status(), 200, 'session remains active just before expiry');
+    await checkpoint('AFTER_ORIGINAL_DEADLINE');
+    assert.equal((await dashboard()).status(), 200, 'activity extends the original idle deadline');
+    await checkpoint('AFTER_IDLE_DEADLINE');
+    const expired = await dashboard();
+    assert.equal(expired.status(), 302, 'idle session loses dashboard access');
+    assert.equal(new URL(expired.headers().location, process.env.TEST_ORIGIN).pathname, '/login');
+}
+async function checkPATLifecycle(scenario: 'restart' | 'unattended') {
     const issued = await post('/profile/tokens', { name: 'durable automation', mode: 'inherit' });
     assert.equal(issued.status(), 201, await issued.text());
     const credential = await issued.json();
@@ -292,7 +293,7 @@ async function runProtocol() {
     );
     const retainedPAT = await browser.get('/api/token?service=registry', { headers: authHeaders });
     assert.equal(retainedPAT.status(), 200, 'routine password change preserves active PATs');
-    if (process.env.TEST_SCENARIO !== 'unattended') {
+    if (scenario === 'restart') {
         assert.equal(
             (await browser.get('/v2/', { headers: { Authorization: `Bearer ${oldBearer}` } })).status(),
             200,
@@ -339,7 +340,7 @@ async function runProtocol() {
         headers: { Authorization: `Bearer ${oldBearer}` },
     });
     assert.equal(oldAfterRestart.status(), 401, 'pre-pause registry access token stays invalid after restart');
-    if (process.env.TEST_SCENARIO === 'unattended') {
+    if (scenario === 'unattended') {
         const stale = await post('/profile/tokens', { name: 'unattended', mode: 'inherit' });
         assert.equal(stale.status(), 403, 'unattended web session cannot mint PATs');
     }
@@ -380,7 +381,14 @@ async function runProtocol() {
     console.log('PASS OPAQUE freshness, verifier-backed issuance, durable owner inspection and revocation');
 }
 try {
-    await runProtocol();
+    const scenario = process.env.TEST_SCENARIO;
+    assert.ok(scenario === 'session-expiry' || scenario === 'restart' || scenario === 'unattended', 'unknown scenario');
+    await enrollAndLogin();
+    if (scenario === 'session-expiry') {
+        await checkSessionExpiry();
+    } else {
+        await checkPATLifecycle(scenario);
+    }
 } finally {
     commands.close();
     await browser.dispose();
