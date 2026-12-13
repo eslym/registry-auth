@@ -786,11 +786,9 @@ try {
 	);
 	await page.getByRole('button', { name: 'Create group' }).click();
 	assert.ok((await createdGroup).status() < 400, 'group creation works from the browser form');
-	const temporaryGroupCard = page
-		.locator('article')
-		.filter({
-			has: page.locator('button[aria-expanded]').filter({ hasText: 'browser-temporary' })
-		});
+	const temporaryGroupCard = page.locator('article').filter({
+		has: page.locator('button[aria-expanded]').filter({ hasText: 'browser-temporary' })
+	});
 	await temporaryGroupCard.waitFor();
 	await temporaryGroupCard.locator('button[aria-expanded]').click();
 	await temporaryGroupCard.getByLabel('Group name').fill('browser-renamed');

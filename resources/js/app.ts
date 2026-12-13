@@ -10,7 +10,7 @@ const pages = import.meta.glob<PageModule>('./pages/**/*.svelte');
 
 const cached = new Map<string, Promise<PageModule>>();
 
-void createInertiaApp({
+export default createInertiaApp({
 	resolve: (name) => {
 		const path = `./pages/${name}.svelte`;
 		if (cached.has(path)) {

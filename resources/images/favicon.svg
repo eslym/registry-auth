@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="registry-auth favicon">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22d3ee"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded background -->
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="url(#bg)"/>
+
+  <!-- Registry / package box -->
+  <path
+    d="M18 24 L32 17 L46 24 L32 31 Z
+       M18 24 L18 38 L32 46 L32 31 Z
+       M46 24 L46 38 L32 46 L32 31 Z"
+    fill="none"
+    stroke="url(#accent)"
+    stroke-width="3.2"
+    stroke-linejoin="round"
+    stroke-linecap="round"
+  />
+
+  <!-- Lock body -->
+  <rect x="26" y="34" width="20" height="14" rx="4" fill="#e2e8f0"/>
+
+  <!-- Lock shackle -->
+  <path
+    d="M30 34 V30
+       a6 6 0 0 1 12 0 V34"
+    fill="none"
+    stroke="#e2e8f0"
+    stroke-width="3.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Keyhole -->
+  <circle cx="36" cy="40" r="2.2" fill="#0f172a"/>
+  <rect x="35.2" y="41.8" width="1.6" height="3.8" rx="0.8" fill="#0f172a"/>
+</svg>

@@ -71,6 +71,7 @@ func Options() laravel.Options {
 				Share:          share,
 				ErrorPage:      "Error",
 				EncryptHistory: true,
+				AllErrors:      true,
 			})
 		},
 		Users:  []laravel.UserProvider{laravel.Users[models.User](models.Users{})},

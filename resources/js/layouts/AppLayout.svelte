@@ -2,27 +2,16 @@
 	import { onMount } from 'svelte';
 	import { Link, usePage } from '@inertiajs/svelte';
 	import type { Snippet } from 'svelte';
+	import { mode } from '$lib/mode-watcher';
 
 	let { children }: { children: Snippet } = $props();
 	const page = usePage<{
 		auth: { user: { name: string; email: string; administrator: boolean } | null };
 		flash: Record<string, unknown>;
 	}>();
-	let dark = $state(false);
-
-	onMount(() => {
-		dark = localStorage.getItem('registry-theme') === 'dark';
-		document.documentElement.classList.toggle('dark', dark);
-	});
-
-	function toggleTheme() {
-		dark = !dark;
-		localStorage.setItem('registry-theme', dark ? 'dark' : 'light');
-		document.documentElement.classList.toggle('dark', dark);
-	}
 </script>
 
-<div class={['min-h-screen bg-slate-50 text-slate-900 transition-colors', { dark }]}>
+<div class={['min-h-screen bg-slate-50 text-slate-900 transition-colors']}>
 	<header
 		class="border-b border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
 	>
@@ -91,11 +80,11 @@
 					</span>
 					<button
 						type="button"
-						onclick={toggleTheme}
-						aria-label={dark ? 'Use light theme' : 'Use dark theme'}
+						onclick={() => (mode.user = mode.user === 'dark' ? 'light' : 'dark')}
+						aria-label={mode.current === 'dark' ? 'Use light theme' : 'Use dark theme'}
 						class="rounded-md border border-slate-300 px-3 py-1.5 hover:bg-slate-50 dark:border-slate-600 dark:hover:bg-slate-800"
 					>
-						{dark ? '☀' : '☾'}<span class="sr-only">Toggle theme</span>
+						{mode.current === 'dark' ? '☀' : '☾'}<span class="sr-only">Toggle theme</span>
 					</button>
 					<Link
 						href="/logout"

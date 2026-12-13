@@ -3,6 +3,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import laravel from 'laravel-vite-plugin';
 import { defineConfig } from 'vite';
+import { fileURLToPath, URL } from 'node:url';
 
 export default defineConfig(({ isSsrBuild }) => ({
 	plugins: [
@@ -20,6 +21,14 @@ export default defineConfig(({ isSsrBuild }) => ({
 		svelte(),
 		tailwindcss()
 	],
+	resolve: {
+		alias: {
+			$images: fileURLToPath(new URL('./resources/images', import.meta.url)),
+			$lib: fileURLToPath(new URL('./resources/js', import.meta.url)),
+			'@hugeicons/svelte': fileURLToPath(new URL('./resources/js/hugeicons', import.meta.url)),
+			'mode-watcher': fileURLToPath(new URL('./resources/js/mode-watcher', import.meta.url))
+		}
+	},
 	server: {
 		host: 'localhost',
 		watch: { ignored: ['**/storage/**'] }
