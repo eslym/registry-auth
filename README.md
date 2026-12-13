@@ -197,7 +197,6 @@ Tests use real SQLite, filesystem storage and public HTTPS:
 - Opaque bearer scope/service/malformed/expiry/parent-authority and database
   failure behavior. Deterministic expiry uses Laravel's controllable clock through
   HTTPS, not sleeps. Credential fixtures exist only in tests.
-- Svelte welcome rendering against the actual production Vite manifest.
 
 The local TLS tests explicitly trust their test certificate or disable client
 verification; this is not a production TLS recommendation. Direct containerd
