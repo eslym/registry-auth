@@ -101,6 +101,19 @@ func TestAuditHistoryDistinguishesLegacyIDsFromResourceNames(t *testing.T) {
 		AssertProp("events.4.target", admin.Email).
 		AssertProp("events.5.actor", "Local operator").
 		AssertProp("events.5.target", tag)
+
+	group.Name = "Maintainers"
+	if err := model.Save(client.Context(), &group); err != nil {
+		t.Fatal(err)
+	}
+	client.ActingAs(&admin).Get("/admin/audit").AssertOK().
+		AssertProp("events.0.target", "Maintainers")
+	if err := model.Delete(client.Context(), &group); err != nil {
+		t.Fatal(err)
+	}
+	client.ActingAs(&admin).Get("/admin/audit").AssertOK().
+		AssertProp("events.0.target", fmt.Sprintf("Group #%d", group.ID)).
+		AssertProp("events.3.target", fmt.Sprintf("Group #%d", group.ID))
 }
 
 func TestAdministratorsCanPageThroughAuditHistory(t *testing.T) {
