@@ -32,10 +32,7 @@
 		"svelte-check": "^4.8.0",
 		"tailwindcss": "^4.3.5",
 		"typescript": "^5.9.3",
-		"vite": "^8.3.8001"
-	},
-	"overrides": {
-		"vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
+		"vite": "^8.4.2"
 	},
 	"engines": {
 		"node": "^22.18.0 || ^24.11.0 || >=26.0.0"
