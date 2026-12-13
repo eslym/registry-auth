@@ -35,7 +35,7 @@ func StartCredentialConfirmation(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	user := models.CurrentUser(r)
-	message, err := actions.CredentialConfirmationResponse(r, user.Email, input.Value, "credential-confirmation:"+r.Session().ID())
+	message, err := actions.LoginResponse(r, user.Email, input.Value, "credential-confirmation:"+r.Session().ID(), events.CredentialConfirmation)
 	if err != nil {
 		return web.Invalid("value", "Unable to confirm your password.")
 	}
@@ -74,7 +74,7 @@ func StartPasswordChange(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	user := models.CurrentUser(r)
-	message, err := actions.PasswordChangeResponse(r, user.Email, input.Value, "password-change:"+r.Session().ID())
+	message, err := actions.LoginResponse(r, user.Email, input.Value, "password-change:"+r.Session().ID(), events.PasswordChange)
 	if err != nil {
 		return web.Invalid("current_password", "Unable to change your password. Check your current password and try again.")
 	}

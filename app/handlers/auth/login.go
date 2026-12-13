@@ -1,13 +1,15 @@
 package auth
 
 import (
-	"github.com/eslym/registry-auth/app/actions"
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/inertia"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
+
+	"github.com/eslym/registry-auth/app/actions"
+	"github.com/eslym/registry-auth/app/events"
 )
 
 type StartLoginInput struct {
@@ -70,7 +72,7 @@ func StartLogin(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	message, err := actions.LoginResponse(r, input.Email, input.Value, r.Session().ID())
+	message, err := actions.LoginResponse(r, input.Email, input.Value, r.Session().ID(), events.Login)
 	if err != nil {
 		return web.Invalid("email", "Unable to sign in. Check your credentials and try again.")
 	}

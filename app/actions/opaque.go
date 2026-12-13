@@ -91,19 +91,7 @@ func Enroll(ctx context.Context, invitation, value string) error {
 	return nil
 }
 
-func LoginResponse(ctx context.Context, email, value, binding string) (ProtocolMessage, error) {
-	return loginResponse(ctx, email, value, binding, events.Login)
-}
-
-func PasswordChangeResponse(ctx context.Context, email, value, binding string) (ProtocolMessage, error) {
-	return loginResponse(ctx, email, value, binding, events.PasswordChange)
-}
-
-func CredentialConfirmationResponse(ctx context.Context, email, value, binding string) (ProtocolMessage, error) {
-	return loginResponse(ctx, email, value, binding, events.CredentialConfirmation)
-}
-
-func loginResponse(ctx context.Context, email, value, binding string, purpose events.AuthenticationPurpose) (ProtocolMessage, error) {
+func LoginResponse(ctx context.Context, email, value, binding string, purpose events.AuthenticationPurpose) (ProtocolMessage, error) {
 	server, err := opaqueServer(ctx)
 	if err != nil {
 		return ProtocolMessage{}, err

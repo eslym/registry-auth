@@ -35,17 +35,11 @@ var accountListeners = []laravel.Listener{
 		return record(ctx, actor, user(e.UserID), "account.recovery.invitation_issued", e.Outcome)
 	}),
 	laravel.ListenAtDispatch(func(ctx context.Context, e events.LocalRecovery) error {
-		target := literal(e.Email)
-		if e.Outcome == events.Success {
-			target = user(e.UserID)
-		}
+		target := operatorTarget(e.UserID, e.Email, e.Outcome)
 		return record(ctx, literal("local-operator"), target, "account.recovery.local", e.Outcome)
 	}),
 	laravel.ListenAtDispatch(func(ctx context.Context, e events.AdministratorBootstrap) error {
-		target := literal(e.Email)
-		if e.Outcome == events.Success {
-			target = user(e.UserID)
-		}
+		target := operatorTarget(e.UserID, e.Email, e.Outcome)
 		return record(ctx, literal("local-operator"), target, "bootstrap", e.Outcome)
 	}),
 	laravel.ListenAtDispatch(func(ctx context.Context, e events.BrowserAuthenticationRejected) error {
@@ -80,4 +74,11 @@ var accountListeners = []laravel.Listener{
 	laravel.ListenAtDispatch(func(ctx context.Context, e events.PasswordUpdate) error {
 		return record(ctx, user(e.UserID), user(e.UserID), "password.changed", e.Outcome)
 	}),
+}
+
+func operatorTarget(userID int64, email string, outcome events.Outcome) reference {
+	if outcome == events.Success {
+		return user(userID)
+	}
+	return literal(email)
 }

@@ -115,7 +115,7 @@ func Store(r *web.Request) *web.Response {
 	}
 	input, err := r.Validate[GroupInput]()
 	if err != nil {
-		return rejectMutation(r, events.GroupCreated{ActorID: actor.ID, Outcome: events.Rejected}, err)
+		return failedMutation(r, events.GroupCreated{ActorID: actor.ID, Outcome: events.Rejected}, err)
 	}
 	group := models.Group{Name: input.Name}
 	err = db.Transaction(r, func(ctx context.Context) error {
@@ -125,7 +125,7 @@ func Store(r *web.Request) *web.Response {
 		return event.Dispatch(ctx, events.GroupCreated{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Success})
 	})
 	if err != nil {
-		return rejectMutation(r, events.GroupCreated{ActorID: actor.ID, Outcome: events.Rejected}, err)
+		return failedMutation(r, events.GroupCreated{ActorID: actor.ID, Outcome: events.Failure}, err)
 	}
 	return web.Redirect("/admin/groups")
 }
@@ -141,7 +141,7 @@ func Update(r *web.Request) *web.Response {
 	}
 	input, err := r.Validate[GroupInput]()
 	if err != nil {
-		return rejectMutation(r, events.GroupUpdated{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Rejected}, err)
+		return failedMutation(r, events.GroupUpdated{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Rejected}, err)
 	}
 	group.Name = input.Name
 	err = db.Transaction(r, func(ctx context.Context) error {
@@ -151,7 +151,7 @@ func Update(r *web.Request) *web.Response {
 		return event.Dispatch(ctx, events.GroupUpdated{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Success})
 	})
 	if err != nil {
-		return rejectMutation(r, events.GroupUpdated{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Rejected}, err)
+		return failedMutation(r, events.GroupUpdated{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Failure}, err)
 	}
 	return web.Redirect("/admin/groups")
 }
@@ -172,7 +172,7 @@ func Destroy(r *web.Request) *web.Response {
 		return event.Dispatch(ctx, events.GroupDeleted{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Success})
 	})
 	if err != nil {
-		return rejectMutation(r, events.GroupDeleted{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Rejected}, err)
+		return failedMutation(r, events.GroupDeleted{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Failure}, err)
 	}
 	return web.Redirect("/admin/groups")
 }
@@ -188,7 +188,7 @@ func UpdateAuthorizationRules(r *web.Request) *web.Response {
 	}
 	input, err := r.Validate[GroupRulesInput]()
 	if err != nil {
-		return rejectMutation(r, events.GroupAuthorizationRulesUpdated{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Rejected}, err)
+		return failedMutation(r, events.GroupAuthorizationRulesUpdated{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Rejected}, err)
 	}
 	err = db.Transaction(r, func(ctx context.Context) error {
 		existing, err := model.Query[models.GroupAuthorizationRule]().WhereEq("group_id", group.ID).Get(ctx)
@@ -213,7 +213,7 @@ func UpdateAuthorizationRules(r *web.Request) *web.Response {
 		return event.Dispatch(ctx, events.GroupAuthorizationRulesUpdated{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Success})
 	})
 	if err != nil {
-		return rejectMutation(r, events.GroupAuthorizationRulesUpdated{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Rejected}, err)
+		return failedMutation(r, events.GroupAuthorizationRulesUpdated{ActorID: actor.ID, GroupID: group.ID, Outcome: events.Failure}, err)
 	}
 	return web.Redirect("/admin/groups")
 }
@@ -284,7 +284,7 @@ func UpdateUserMemberships(r *web.Request) *web.Response {
 	}
 	input, err := r.Validate[MembershipInput]()
 	if err != nil {
-		return rejectMutation(r, events.GroupMembershipsUpdated{ActorID: actor.ID, UserID: user.ID, Outcome: events.Rejected}, err)
+		return failedMutation(r, events.GroupMembershipsUpdated{ActorID: actor.ID, UserID: user.ID, Outcome: events.Rejected}, err)
 	}
 	err = db.Transaction(r, func(ctx context.Context) error {
 		existing, err := model.Query[models.GroupMembership]().WhereEq("user_id", user.ID).Get(ctx)
@@ -305,14 +305,14 @@ func UpdateUserMemberships(r *web.Request) *web.Response {
 		return event.Dispatch(ctx, events.GroupMembershipsUpdated{ActorID: actor.ID, UserID: user.ID, Outcome: events.Success})
 	})
 	if err != nil {
-		return rejectMutation(r, events.GroupMembershipsUpdated{ActorID: actor.ID, UserID: user.ID, Outcome: events.Rejected}, err)
+		return failedMutation(r, events.GroupMembershipsUpdated{ActorID: actor.ID, UserID: user.ID, Outcome: events.Failure}, err)
 	}
 	return web.Redirect("/admin/groups")
 }
 
-func rejectMutation(r *web.Request, rejected any, cause error) *web.Response {
-	if err := event.Dispatch(r, rejected); err != nil {
-		return web.Fail(fmt.Errorf("%w; dispatch rejection: %v", cause, err))
+func failedMutation(r *web.Request, outcome any, cause error) *web.Response {
+	if err := event.Dispatch(r, outcome); err != nil {
+		return web.Fail(fmt.Errorf("%w; dispatch outcome: %v", cause, err))
 	}
 	return web.Fail(cause)
 }
@@ -322,7 +322,7 @@ func deniedMutation(r *web.Request, rejected any, cause error) *web.Response {
 	if !errors.As(cause, &denial) {
 		return web.Fail(cause)
 	}
-	return rejectMutation(r, rejected, cause)
+	return failedMutation(r, rejected, cause)
 }
 
 func actorID(actor *models.User) int64 {

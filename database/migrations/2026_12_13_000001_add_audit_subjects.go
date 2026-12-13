@@ -37,8 +37,11 @@ func addAuditSubjects(ctx context.Context) error {
 			case "groups.created", "groups.updated", "groups.deleted", "group_authorization_rules.updated":
 				setAuditSubject(values, "target", "group", row.Target)
 			case "user.updated", "user.disabled", "user.demoted":
-				ref, _, _ := strings.Cut(row.Target, " (")
+				ref, _, composite := strings.Cut(row.Target, " (")
 				setAuditSubject(values, "target", "user", ref)
+				if composite {
+					delete(values, "target") // Keep the historical email alongside the stable ID.
+				}
 			case "bootstrap", "account.recovery.local":
 				if row.Outcome == "success" {
 					setAuditSubject(values, "target", "user", row.Target)

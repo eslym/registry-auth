@@ -20,6 +20,37 @@ import (
 	"github.com/eslym/registry-auth/database/factories"
 )
 
+func TestTagProjectionRollsBackAndRecordsFailureWhenSuccessAuditFails(t *testing.T) {
+	app := newHTTPSApplication(t)
+	seedPATFixture(t, app.databasePath, "manager", "secret", "manager@example.test",
+		"repository:public/app:pull,push,delete", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	token := issueManagementBearer(t, app, "manager", "secret")
+	pushOCIManifest(t, app, token)
+	database := openRegistryFixture(t, app.databasePath)
+	ctx := database.Context(t.Context())
+	user, err := model.Query[models.User]().WhereEq("email", "manager@example.test").First(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Force just the success insert to fail, leaving the failure path writable.
+	if err := schema.Alter(ctx, "security_audit_events", func(table *schema.Blueprint) {
+		table.Unique("event", "outcome")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := model.Create(ctx, &models.SecurityAuditEvent{Event: "repository.tag.deleted", Outcome: "success"}); err != nil {
+		t.Fatal(err)
+	}
+	app.clock.ActingAs(&user).Post("/repository-tags/delete", url.Values{
+		"repository": {"public/app"}, "tag": {"latest"},
+	}).AssertStatus(500)
+	tag, err := model.Query[models.RegistryTag]().WhereEq("repository", "public/app").WhereEq("tag", "latest").First(ctx)
+	if err != nil || tag.DeletedAt != nil {
+		t.Fatalf("projection changed without a success audit: %+v, %v", tag, err)
+	}
+	assertDeletionAuditOutcome(t, database, user.ID, "repository.tag.deleted", "public/app:latest", "failure")
+}
+
 func TestAuthorizedBrowserCanRemoveTagWithoutDeletingStoredManifest(t *testing.T) {
 	app := newHTTPSApplication(t)
 	seedPATFixture(t, app.databasePath, "content-manager", "content-secret", "content-manager@example.test",

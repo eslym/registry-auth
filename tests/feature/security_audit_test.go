@@ -40,6 +40,24 @@ func TestCredentialConfirmationRejectionIsNotALogin(t *testing.T) {
 	})
 }
 
+func TestGroupWriteFailureIsNotAPolicyRejection(t *testing.T) {
+	client := tests.New(t)
+	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	group := models.Group{Name: "Developers"}
+	if err := model.Create(client.Context(), &group); err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.Drop(client.Context(), "group_authorization_rules"); err != nil {
+		t.Fatal(err)
+	}
+	client.ActingAs(&admin).PutJSON(fmt.Sprintf("/admin/groups/%d/rules", group.ID), map[string]any{
+		"rules": []map[string]any{{"expression": "true", "actions": []string{"pull"}}},
+	}).AssertStatus(500)
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"event": "group_authorization_rules.updated", "outcome": "failure", "target_id": group.ID,
+	})
+}
+
 func TestUserCreationRollsBackWhenAuditCannotBeRecorded(t *testing.T) {
 	client := tests.New(t)
 	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
@@ -147,6 +165,9 @@ func TestAuditUpgradeKeepsLegacyIDsAndLiteralTargetsDistinct(t *testing.T) {
 		"invitation.issued": "former@example.test", "pat.created": "42",
 	}
 	for _, row := range rows {
+		if row.Event == "user.updated" && row.TargetLiteral != "user:42 (former@example.test)" {
+			t.Error("upgrade discarded the original user update target")
+		}
 		if row.ActorLabel() != "User #17" || row.TargetLabel() != want[row.Event] {
 			t.Errorf("%s: got %q -> %q", row.Event, row.ActorLabel(), row.TargetLabel())
 		}
