@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { useForm } from '@inertiajs/svelte';
 	import AppLayout from '../../../layouts/AppLayout.svelte';
+	import type { PageProps } from '@inertiajs/core';
 
-	type Props = {
+	type Props = PageProps & {
 		blocked: boolean;
 		ready: boolean;
 		actor: string;
@@ -10,7 +11,7 @@
 		updated_at_unix: number;
 	};
 
-	let { blocked, ready, actor, outcome, updated_at_unix }: Props = $props();
+	let { appName, blocked, ready, actor, outcome, updated_at_unix }: Props = $props();
 	const form = useForm({ action: '' as 'block' | 'recover' | 'gc' | '' });
 
 	const canRecover = $derived(blocked && (ready || outcome === 'failed'));
@@ -24,7 +25,7 @@
 </script>
 
 <svelte:head>
-	<title>Maintenance | Registry</title>
+	<title>Maintenance | {appName}</title>
 </svelte:head>
 
 <AppLayout>

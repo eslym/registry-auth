@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { Link, useForm } from '@inertiajs/svelte';
 	import AppLayout from '../../layouts/AppLayout.svelte';
+	import type { PageProps } from '@inertiajs/core';
 
 	type Repository = { name: string; observed_at: string };
 	type Tag = { tag: string; digest: string };
@@ -12,13 +13,13 @@
 		observed_at: string;
 		platforms: string[];
 	};
-	type Props = {
+	type Props = PageProps & {
 		repository: Repository;
 		tags: Tag[];
 		manifests: Manifest[];
 		can: { deleteTag: boolean; deleteManifest: boolean };
 	};
-	let { repository, tags, manifests, can }: Props = $props();
+	let { appName, repository, tags, manifests, can }: Props = $props();
 	const deletionForm = useForm<{ repository: string; tag?: string; digest?: string }>({
 		repository: ''
 	});
@@ -61,7 +62,7 @@
 </script>
 
 <svelte:head>
-	<title>{repository.name} | Repositories | Registry</title>
+	<title>{repository.name} | Repositories | {appName}</title>
 	<meta name="description" content={`Tags and manifests in ${repository.name}.`} />
 </svelte:head>
 

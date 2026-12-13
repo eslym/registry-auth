@@ -4,11 +4,12 @@
 	import { untrack } from 'svelte';
 	import AppLayout from '../../layouts/AppLayout.svelte';
 	import OrderedRuleEditor from '../../components/OrderedRuleEditor.svelte';
+	import type { PageProps } from '@inertiajs/core';
 
 	type Rule = { expression: string; actions: string[] };
 	type User = { id: number; name: string; email: string };
-	type Props = { user: User; rules: Rule[]; context: { groups: string[] } };
-	let { user, rules: initialRules, context }: Props = $props();
+	type Props = PageProps & { user: User; rules: Rule[]; context: { groups: string[] } };
+	let { appName, user, rules: initialRules, context }: Props = $props();
 	let rules = $state(
 		untrack(() =>
 			initialRules.map((rule) => ({ expression: rule.expression, actions: [...rule.actions] }))
@@ -57,7 +58,7 @@
 	}
 </script>
 
-<svelte:head><title>Authorization rules | Registry</title></svelte:head>
+<svelte:head><title>Authorization rules | {appName}</title></svelte:head>
 <AppLayout>
 	<div class="space-y-8">
 		<header>

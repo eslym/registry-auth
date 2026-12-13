@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { Link } from '@inertiajs/svelte';
 	import AppLayout from '../../layouts/AppLayout.svelte';
+	import type { PageProps } from '@inertiajs/core';
 
 	type AuditEvent = {
 		id: number;
@@ -10,8 +11,8 @@
 		outcome: string;
 		occurred_at: number;
 	};
-	type Props = { events: AuditEvent[]; previousURL?: string; nextURL?: string };
-	let { events, previousURL, nextURL }: Props = $props();
+	type Props = PageProps & { events: AuditEvent[]; previousURL?: string; nextURL?: string };
+	let { appName, events, previousURL, nextURL }: Props = $props();
 
 	function displayTime(timestamp: number) {
 		const date = new Date(timestamp * 1000);
@@ -23,7 +24,7 @@
 </script>
 
 <svelte:head>
-	<title>Security audit | Registry</title>
+	<title>Security audit | {appName}</title>
 </svelte:head>
 
 <AppLayout>

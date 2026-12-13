@@ -1,6 +1,9 @@
 <script lang="ts">
+	import type { PageProps } from '@inertiajs/core';
 	import { useForm } from '@inertiajs/svelte';
 	import * as opaque from '@serenity-kit/opaque';
+
+	let { appName }: PageProps = $props();
 
 	let email = $state('');
 	let password = $state('');
@@ -64,7 +67,7 @@
 </script>
 
 <svelte:head>
-	<title>Sign in | Registry</title>
+	<title>Sign in | {appName}</title>
 	<meta name="description" content="Sign in to manage your registry" />
 </svelte:head>
 

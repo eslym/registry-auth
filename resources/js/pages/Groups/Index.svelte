@@ -2,14 +2,15 @@
 	import { useForm } from '@inertiajs/svelte';
 	import RuleActionsInput from '../../components/RuleActionsInput.svelte';
 	import AppLayout from '../../layouts/AppLayout.svelte';
+	import type { PageProps } from '@inertiajs/core';
 
 	type Rule = { expression: string; actions: string[] };
 	type Group = { id: number; name: string; rules: Rule[] };
 	type User = { id: number; name: string; email: string; group_ids: number[] };
-	type Props = { groups: Group[]; users: User[] };
+	type Props = PageProps & { groups: Group[]; users: User[] };
 	type Preview = { matched: boolean; actions: string[]; index: number };
 
-	let { groups, users }: Props = $props();
+	let { appName, groups, users }: Props = $props();
 	let createForm = useForm({ name: '' });
 	let nameForm = useForm({ name: '' });
 	let ruleForm = useForm({ rules: [] as Rule[] });
@@ -184,7 +185,7 @@
 	}
 </script>
 
-<svelte:head><title>Groups | Registry</title></svelte:head>
+<svelte:head><title>Groups | {appName}</title></svelte:head>
 
 <AppLayout>
 	<div class="space-y-8">

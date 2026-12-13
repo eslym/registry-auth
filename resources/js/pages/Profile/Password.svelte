@@ -1,6 +1,9 @@
 <script lang="ts">
 	import * as opaque from '@serenity-kit/opaque';
 	import AppLayout from '../../layouts/AppLayout.svelte';
+	import type { PageProps } from '@inertiajs/core';
+
+	let { appName }: PageProps = $props();
 
 	let currentPassword = $state('');
 	let newPassword = $state('');
@@ -89,7 +92,7 @@
 </script>
 
 <svelte:head>
-	<title>Change password | Registry</title>
+	<title>Change password | {appName}</title>
 	<meta name="description" content="Change your registry account password" />
 </svelte:head>
 

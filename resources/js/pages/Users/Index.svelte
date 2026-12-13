@@ -2,6 +2,7 @@
 	import { useForm } from '@inertiajs/svelte';
 	import AppLayout from '../../layouts/AppLayout.svelte';
 	import UserRow from './UserRow.svelte';
+	import type { PageProps } from '@inertiajs/core';
 
 	type User = {
 		id: number;
@@ -13,13 +14,13 @@
 		created_at: string;
 	};
 	type CurrentUser = { id: number; name: string; email: string; administrator: boolean };
-	type Props = {
+	type Props = PageProps & {
 		users: User[];
 		currentUser: CurrentUser;
 		invitationUrl?: string;
 		recoveryInvitationUrl?: string;
 	};
-	let { users, currentUser, invitationUrl, recoveryInvitationUrl }: Props = $props();
+	let { appName, users, currentUser, invitationUrl, recoveryInvitationUrl }: Props = $props();
 	let createForm = useForm({ name: '', email: '', administrator: false });
 	let copied = $state(false);
 	let recoveryCopied = $state(false);
@@ -51,7 +52,7 @@
 </script>
 
 <svelte:head>
-	<title>User administration | Registry</title>
+	<title>User administration | {appName}</title>
 </svelte:head>
 
 <AppLayout>

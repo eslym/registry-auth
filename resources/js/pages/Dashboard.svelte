@@ -1,11 +1,12 @@
 <script lang="ts">
+	import type { PageProps } from '@inertiajs/core';
 	import AppLayout from '../layouts/AppLayout.svelte';
 
-	let { auth }: { auth: { user: { name: string; email: string } } } = $props();
+	let { auth, appName }: PageProps & { auth: { user: { name: string; email: string } } } = $props();
 </script>
 
 <svelte:head>
-	<title>Dashboard | Registry</title>
+	<title>Dashboard | {appName}</title>
 	<meta name="description" content="Registry administration dashboard" />
 </svelte:head>
 

@@ -4,6 +4,7 @@
 	import { onMount } from 'svelte';
 	import OrderedRuleEditor from '../../components/OrderedRuleEditor.svelte';
 	import AppLayout from '../../layouts/AppLayout.svelte';
+	import type { PageProps } from '@inertiajs/core';
 
 	type Rule = { expression: string; actions: string[] };
 	type Token = {
@@ -15,13 +16,13 @@
 		mode: 'inherit' | 'restricted';
 		rules: Rule[];
 	};
-	type Props = {
+	type Props = PageProps & {
 		tokens: Token[];
 		defaultExpiry: string;
 		maxExpiry: string;
 		freshAuthentication: boolean;
 	};
-	let { tokens, defaultExpiry, maxExpiry, freshAuthentication }: Props = $props();
+	let { appName, tokens, defaultExpiry, maxExpiry, freshAuthentication }: Props = $props();
 	let added = $state<Token[]>([]);
 	let pauseOverrides = $state<Record<string, { from: number | null; to: number | null }>>({});
 	let allTokens = $derived(
@@ -252,7 +253,7 @@
 	}
 </script>
 
-<svelte:head><title>Personal access tokens | Registry</title></svelte:head>
+<svelte:head><title>Personal access tokens | {appName}</title></svelte:head>
 <svelte:window onpagehide={clearSecret} />
 
 <AppLayout>

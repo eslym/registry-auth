@@ -6,6 +6,7 @@
 
 	let { children }: { children: Snippet } = $props();
 	const page = usePage<{
+		appName: string;
 		auth: { user: { name: string; email: string; administrator: boolean } | null };
 		flash: Record<string, unknown>;
 	}>();

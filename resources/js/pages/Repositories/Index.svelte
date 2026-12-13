@@ -1,14 +1,15 @@
 <script lang="ts">
 	import { Link } from '@inertiajs/svelte';
 	import AppLayout from '../../layouts/AppLayout.svelte';
+	import type { PageProps } from '@inertiajs/core';
 
 	type Repository = { name: string; observed_at: string };
-	type Props = { repositories: Repository[] };
-	let { repositories }: Props = $props();
+	type Props = PageProps & { repositories: Repository[] };
+	let { appName, repositories }: Props = $props();
 </script>
 
 <svelte:head>
-	<title>Repositories | Registry</title>
+	<title>Repositories | {appName}</title>
 	<meta name="description" content="Browse repositories available to your account." />
 </svelte:head>
 

@@ -2,10 +2,11 @@
 	import { useForm, Link } from '@inertiajs/svelte';
 	import { untrack } from 'svelte';
 	import AppLayout from '../../layouts/AppLayout.svelte';
+	import type { PageProps } from '@inertiajs/core';
 
 	type Rule = { expression: string; actions: string[] };
-	type Props = { rules: Rule[]; catalogEnabled: boolean };
-	let { rules: initialRules, catalogEnabled: initialCatalogEnabled }: Props = $props();
+	type Props = PageProps & { rules: Rule[]; catalogEnabled: boolean };
+	let { appName, rules: initialRules, catalogEnabled: initialCatalogEnabled }: Props = $props();
 	let rules = $state(
 		untrack(() =>
 			initialRules.map((rule) => ({
@@ -94,7 +95,7 @@
 	}
 </script>
 
-<svelte:head><title>Anonymous access policy | Registry</title></svelte:head>
+<svelte:head><title>Anonymous access policy | {appName}</title></svelte:head>
 <AppLayout>
 	<div class="space-y-8">
 		<header>
