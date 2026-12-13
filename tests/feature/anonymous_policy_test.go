@@ -78,8 +78,9 @@ func TestAdministratorsManageOrderedAnonymousPullRulesAndCatalogSeparately(t *te
 		AssertProp("rules.1.actions.0", "pull").
 		AssertProp("catalogEnabled", true)
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor":   fmt.Sprintf("user:%d", admin.ID),
-		"target":  "anonymous",
+		"actor_type": "user", "actor_id": admin.ID,
+		"target":      "anonymous",
+		"target_type": nil, "target_id": nil,
 		"event":   "anonymous_policy.updated",
 		"outcome": "success",
 	})

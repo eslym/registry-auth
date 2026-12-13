@@ -28,7 +28,7 @@ func TestRejectedPasswordChangeAuditsTheAccount(t *testing.T) {
 		"tx": "invalid", "value": "invalid", "registration_record": "invalid",
 	}).AssertUnprocessable().AssertInvalid("current_password")
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": "browser", "target": "user:" + strconv.FormatInt(user.ID, 10),
+		"actor": "browser", "target": "", "target_type": "user", "target_id": user.ID,
 		"event": "password.changed", "outcome": "rejected",
 	})
 }

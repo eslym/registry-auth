@@ -73,8 +73,9 @@ func Options() laravel.Options {
 				EncryptHistory: true,
 			})
 		},
-		Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
-		Views: resources.Views,
+		Users:  []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
+		Morphs: []any{models.User{}, models.Group{}},
+		Views:  resources.Views,
 
 		Drivers:    []db.Driver{sqlite.Driver},
 		Migrations: migrations.All,

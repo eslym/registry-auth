@@ -13,13 +13,14 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/event"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"github.com/eslym/registry-auth/app/actions"
+	"github.com/eslym/registry-auth/app/events"
 	"github.com/eslym/registry-auth/app/models"
 	"github.com/eslym/registry-auth/app/registry"
 	"github.com/eslym/registry-auth/app/services"
@@ -112,15 +113,15 @@ func Store(r *web.Request) *web.Response {
 	confirmedAt, _ := r.Session().Value[int64]("opaque_confirmed_at")
 	confirmedGeneration, _ := r.Session().Value[int64]("opaque_confirmed_generation")
 	if err := auth.Authorize(r, models.CreatePersonalAccessToken(confirmedUser, confirmedAt, confirmedGeneration)); err != nil {
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), models.AuditUser(user.ID), "pat.created", "rejected"); auditErr != nil {
-			return web.Fail(auditErr)
+		if dispatchErr := event.Dispatch(r, events.PersonalAccessTokenCreated{ActorID: user.ID, Outcome: events.Rejected}); dispatchErr != nil {
+			return web.Fail(dispatchErr)
 		}
 		return web.Fail(err)
 	}
 	input, err := r.Validate[StoreInput]()
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), models.AuditUser(user.ID), "pat.created", "rejected"); auditErr != nil {
-			return web.Fail(auditErr)
+		if dispatchErr := event.Dispatch(r, events.PersonalAccessTokenCreated{ActorID: user.ID, Outcome: events.Rejected}); dispatchErr != nil {
+			return web.Fail(dispatchErr)
 		}
 		return web.Fail(err)
 	}
@@ -159,7 +160,7 @@ func Store(r *web.Request) *web.Response {
 		if err := model.Create(ctx, &token); err != nil {
 			return err
 		}
-		return actions.AuditAuthentication(ctx, models.AuditUser(user.ID), token.ID, "pat.created", "success")
+		return event.Dispatch(ctx, events.PersonalAccessTokenCreated{ActorID: user.ID, TokenID: token.ID, Outcome: events.Success})
 	})
 	if err != nil {
 		return web.Fail(err)
@@ -192,8 +193,8 @@ func Destroy(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if err := auth.Authorize(r, models.ManagePersonalAccessToken(&token)); err != nil {
-		if auditErr := auditRejectedLifecycle(r, models.CurrentUser(r), token.ID, "pat.revoked"); auditErr != nil {
-			return web.Fail(auditErr)
+		if dispatchErr := event.Dispatch(r, events.PersonalAccessTokenRevoked{ActorID: models.CurrentUser(r).ID, TokenID: token.ID, Outcome: events.Rejected}); dispatchErr != nil {
+			return web.Fail(dispatchErr)
 		}
 		return web.Fail(err)
 	}
@@ -207,12 +208,12 @@ func Destroy(r *web.Request) *web.Response {
 		if changed != 1 {
 			return lifecycleConflict("revoked")
 		}
-		return actions.AuditAuthentication(ctx, models.AuditUser(user.ID), token.ID, "pat.revoked", "success")
+		return event.Dispatch(ctx, events.PersonalAccessTokenRevoked{ActorID: user.ID, TokenID: token.ID, Outcome: events.Success})
 	})
 	if err != nil {
 		if errors.Is(err, lifecycleConflict("revoked")) {
-			if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), token.ID, "pat.revoked", "rejected"); auditErr != nil {
-				return web.Fail(auditErr)
+			if dispatchErr := event.Dispatch(r, events.PersonalAccessTokenRevoked{ActorID: user.ID, TokenID: token.ID, Outcome: events.Rejected}); dispatchErr != nil {
+				return web.Fail(dispatchErr)
 			}
 		}
 		return web.Fail(err)
@@ -226,8 +227,8 @@ func Pause(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if err := auth.Authorize(r, models.ManagePersonalAccessToken(&token)); err != nil {
-		if auditErr := auditRejectedLifecycle(r, models.CurrentUser(r), token.ID, "pat.paused"); auditErr != nil {
-			return web.Fail(auditErr)
+		if dispatchErr := event.Dispatch(r, events.PersonalAccessTokenPaused{ActorID: models.CurrentUser(r).ID, TokenID: token.ID, Outcome: events.Rejected}); dispatchErr != nil {
+			return web.Fail(dispatchErr)
 		}
 		return web.Fail(err)
 	}
@@ -244,11 +245,11 @@ func Pause(r *web.Request) *web.Response {
 		if changed != 1 {
 			return lifecycleConflict("paused")
 		}
-		return actions.AuditAuthentication(ctx, models.AuditUser(user.ID), token.ID, "pat.paused", "success")
+		return event.Dispatch(ctx, events.PersonalAccessTokenPaused{ActorID: user.ID, TokenID: token.ID, Outcome: events.Success})
 	})
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), token.ID, "pat.paused", "rejected"); auditErr != nil {
-			return web.Fail(auditErr)
+		if dispatchErr := event.Dispatch(r, events.PersonalAccessTokenPaused{ActorID: user.ID, TokenID: token.ID, Outcome: events.Rejected}); dispatchErr != nil {
+			return web.Fail(dispatchErr)
 		}
 		return web.Fail(err)
 	}
@@ -270,18 +271,14 @@ func lifecycleResponse(r *web.Request, id string) *web.Response {
 	return web.JSON(map[string]any{"token": safe})
 }
 
-func auditRejectedLifecycle(ctx context.Context, actor *models.User, target, event string) error {
-	return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), target, event, "rejected")
-}
-
 func Resume(r *web.Request) *web.Response {
 	token, err := model.FromRoute[models.RegistryPersonalAccessToken](r, "pat")
 	if err != nil {
 		return web.Fail(err)
 	}
 	if err := auth.Authorize(r, models.ManagePersonalAccessToken(&token)); err != nil {
-		if auditErr := auditRejectedLifecycle(r, models.CurrentUser(r), token.ID, "pat.resumed"); auditErr != nil {
-			return web.Fail(auditErr)
+		if dispatchErr := event.Dispatch(r, events.PersonalAccessTokenResumed{ActorID: models.CurrentUser(r).ID, TokenID: token.ID, Outcome: events.Rejected}); dispatchErr != nil {
+			return web.Fail(dispatchErr)
 		}
 		return web.Fail(err)
 	}
@@ -290,8 +287,8 @@ func Resume(r *web.Request) *web.Response {
 	confirmedAt, _ := r.Session().Value[int64]("opaque_confirmed_at")
 	confirmedGeneration, _ := r.Session().Value[int64]("opaque_confirmed_generation")
 	if err := auth.Authorize(r, models.CreatePersonalAccessToken(confirmedUser, confirmedAt, confirmedGeneration)); err != nil {
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), token.ID, "pat.resumed", "rejected"); auditErr != nil {
-			return web.Fail(auditErr)
+		if dispatchErr := event.Dispatch(r, events.PersonalAccessTokenResumed{ActorID: user.ID, TokenID: token.ID, Outcome: events.Rejected}); dispatchErr != nil {
+			return web.Fail(dispatchErr)
 		}
 		return web.Fail(err)
 	}
@@ -322,11 +319,11 @@ func Resume(r *web.Request) *web.Response {
 		if changed != 1 {
 			return lifecycleConflict("resumed")
 		}
-		return actions.AuditAuthentication(ctx, models.AuditUser(user.ID), token.ID, "pat.resumed", "success")
+		return event.Dispatch(ctx, events.PersonalAccessTokenResumed{ActorID: user.ID, TokenID: token.ID, Outcome: events.Success})
 	})
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), token.ID, "pat.resumed", "rejected"); auditErr != nil {
-			return web.Fail(auditErr)
+		if dispatchErr := event.Dispatch(r, events.PersonalAccessTokenResumed{ActorID: user.ID, TokenID: token.ID, Outcome: events.Rejected}); dispatchErr != nil {
+			return web.Fail(dispatchErr)
 		}
 		return web.Fail(err)
 	}

@@ -36,10 +36,16 @@ short-lived opaque bearers, not account passwords or refresh tokens.
 
 Security audit events record actors, targets, times, and outcomes for sensitive
 account, policy, credential, maintenance, and content-management operations.
-Known users and groups are recorded as `user:<id>` and `group:<id>`. Audit
-history displays current emails and group names, falling back to the ID after
-deletion. It resolves older numeric references by event type and preserves
-historical email strings because an address can be reassigned.
+Actions dispatch typed events for successes, rejections, and failures. Audit
+listeners run at dispatch so a failed audit insert can roll back the database
+mutation. Rejections that must survive rollback are dispatched outside the
+failed transaction.
+
+Known users and groups use nullable polymorphic actor and target references.
+Literal fields hold non-model identities and resources such as repository tags.
+Audit history displays current emails and group names, falling back to the ID
+after deletion. The upgrade converts older numeric references by event type
+and preserves historical email strings because an address can be reassigned.
 Audit and operational logs exclude passwords, reusable tokens, private
 invitation material, and OPAQUE authentication secrets.
 

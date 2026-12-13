@@ -54,10 +54,7 @@ func TestAuthorizedBrowserCanRemoveTagWithoutDeletingStoredManifest(t *testing.T
 	}) {
 		t.Fatal("tag deletion was not reflected in the browsing projection")
 	}
-	event, err := model.Query[models.SecurityAuditEvent]().WhereEq("event", "repository.tag.deleted").First(database.Context(t.Context()))
-	if err != nil || event.Outcome != "success" || event.Actor != fmt.Sprintf("user:%d", user.ID) || event.Target != "public/app:latest" {
-		t.Fatalf("tag deletion audit was not recorded without credentials: event=%+v err=%v", event, err)
-	}
+	event := assertDeletionAuditOutcome(t, database, user.ID, "repository.tag.deleted", "public/app:latest", "success")
 	if strings.Contains(fmt.Sprint(event), "content-secret") {
 		t.Fatal("tag deletion audit leaked a credential")
 	}
@@ -108,11 +105,8 @@ func TestBrowserManifestDeletionUsesRegistryServiceAndRemovesItsTag(t *testing.T
 	}) {
 		t.Fatal("manifest deletion left its tag in the browsing projection")
 	}
-	event, err := model.Query[models.SecurityAuditEvent]().
-		WhereEq("event", "repository.manifest.deleted").First(database.Context(t.Context()))
-	if err != nil || event.Outcome != "success" || event.Actor != fmt.Sprintf("user:%d", user.ID) || event.Target != "public/app@"+digest {
-		t.Fatalf("manifest deletion audit was not recorded without credentials: event=%+v err=%v", event, err)
-	}
+	event := assertDeletionAuditOutcome(t, database, user.ID, "repository.manifest.deleted", "public/app@"+digest, "success")
+	assertDeletionAuditOutcome(t, database, user.ID, "repository.manifest.deleted", "public/app@"+digest, "failure")
 	if strings.Contains(fmt.Sprint(event), "manifest-secret") {
 		t.Fatal("manifest deletion audit leaked a credential")
 	}
@@ -226,7 +220,7 @@ func TestBrowserManagementUsesCurrentAuthorityAndMaintenanceAdmission(t *testing
 		Update(database.Context(t.Context()), db.Values{"actions": `["pull","push","delete"]`}); err != nil {
 		t.Fatal(err)
 	}
-	if err := services.From(app.clock.Context()).Registry.SetMaintenance(app.clock.Context(), true, models.AuditUser(user.ID)); err != nil {
+	if err := services.From(app.clock.Context()).Registry.SetMaintenance(app.clock.Context(), true, user.ID); err != nil {
 		t.Fatal(err)
 	}
 	browser.Post("/repository-manifests/delete", url.Values{"repository": {"public/app"}, "digest": {digest}}).
@@ -285,13 +279,16 @@ func TestBrowserManagementFailsClosedWhenCurrentAuthorityCannotBeRead(t *testing
 	assertDeletionAuditOutcome(t, database, user.ID, "repository.tag.deleted", "public/app:latest", "failure")
 }
 
-func assertDeletionAuditOutcome(t *testing.T, database *db.DB, userID int64, eventName, target, outcome string) {
+func assertDeletionAuditOutcome(t *testing.T, database *db.DB, userID int64, eventName, target, outcome string) models.SecurityAuditEvent {
 	t.Helper()
 	event, err := model.Query[models.SecurityAuditEvent]().
-		WhereEq("event", eventName).WhereEq("target", target).First(database.Context(t.Context()))
-	if err != nil || event.Outcome != outcome || event.Actor != fmt.Sprintf("user:%d", userID) || event.Target != target || event.OccurredAt == 0 {
+		WhereEq("event", eventName).WhereEq("target", target).WhereEq("outcome", outcome).First(database.Context(t.Context()))
+	if err != nil || event.ActorLiteral != "" || event.ActorType == nil || *event.ActorType != "user" ||
+		event.ActorID == nil || *event.ActorID != userID || event.TargetType != nil || event.TargetID != nil ||
+		event.TargetLiteral != target || event.OccurredAt == 0 {
 		t.Fatalf("deletion audit outcome=%q event=%+v err=%v, want %q", event.Outcome, event, err, outcome)
 	}
+	return event
 }
 
 func TestBrowserDeletionAndMaintenanceBlockShareAdmissionBarrier(t *testing.T) {

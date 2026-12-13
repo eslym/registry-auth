@@ -20,4 +20,5 @@ var All = []db.Migration{
 	{Name: "2026_12_09_000001_create_anonymous_registry_policies", Run: createAnonymousRegistryPolicies},
 	{Name: "2026_12_09_000002_create_registry_browsing_projection", Run: createRegistryBrowsingProjection},
 	{Name: "2026_12_09_000003_create_registry_maintenance", Run: createRegistryMaintenance},
+	{Name: "2026_12_13_000001_add_audit_subjects", Run: addAuditSubjects},
 }

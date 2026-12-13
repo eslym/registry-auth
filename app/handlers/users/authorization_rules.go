@@ -7,13 +7,14 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
+	"go.laravel.com/event"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"github.com/eslym/registry-auth/app/actions"
+	"github.com/eslym/registry-auth/app/events"
 	"github.com/eslym/registry-auth/app/models"
 	"github.com/eslym/registry-auth/app/registry"
 )
@@ -56,8 +57,8 @@ func UpdateAuthorizationRules(r *web.Request) *web.Response {
 	}
 	input, err := r.Validate[UpdateAuthorizationRulesInput]()
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), models.AuditUser(user.ID), "authorization_rules.updated", "rejected"); auditErr != nil {
-			return web.Fail(auditErr)
+		if dispatchErr := event.Dispatch(r, events.UserAuthorizationRulesUpdated{ActorID: actor.ID, UserID: user.ID, Outcome: events.Rejected}); dispatchErr != nil {
+			return web.Fail(dispatchErr)
 		}
 		return web.Fail(err)
 	}
@@ -83,11 +84,11 @@ func UpdateAuthorizationRules(r *web.Request) *web.Response {
 				return fmt.Errorf("save authorization rule: %w", err)
 			}
 		}
-		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), models.AuditUser(user.ID), "authorization_rules.updated", "success")
+		return event.Dispatch(ctx, events.UserAuthorizationRulesUpdated{ActorID: actor.ID, UserID: user.ID, Outcome: events.Success})
 	})
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), models.AuditUser(user.ID), "authorization_rules.updated", "rejected"); auditErr != nil {
-			return web.Fail(fmt.Errorf("%w; record rejected policy audit: %v", err, auditErr))
+		if dispatchErr := event.Dispatch(r, events.UserAuthorizationRulesUpdated{ActorID: actor.ID, UserID: user.ID, Outcome: events.Rejected}); dispatchErr != nil {
+			return web.Fail(fmt.Errorf("%w; dispatch policy rejection: %v", err, dispatchErr))
 		}
 		return web.Fail(err)
 	}

@@ -9,11 +9,13 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/event"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
 	"github.com/eslym/registry-auth/app/actions"
+	"github.com/eslym/registry-auth/app/events"
 	"github.com/eslym/registry-auth/app/models"
 	"github.com/eslym/registry-auth/app/services"
 )
@@ -34,7 +36,6 @@ func Invite(r *web.Request) *web.Response {
 	}
 	service := services.From(r)
 	var token string
-	auditTarget := models.AuditUser(target.ID)
 	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
 		current, err := model.Find[models.User](ctx, target.ID)
 		if err != nil {
@@ -56,17 +57,17 @@ func Invite(r *web.Request) *web.Response {
 		if err != nil {
 			return err
 		}
-		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), auditTarget, "invitation.issued", "success")
+		return event.Dispatch(ctx, events.EnrollmentInvitation{ActorID: actor.ID, UserID: target.ID, Outcome: events.Success})
 	})
 	if errors.Is(err, errUserAlreadyEnrolled) {
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), auditTarget, "invitation.issued", "rejected_already_enrolled"); auditErr != nil {
-			return web.Fail(fmt.Errorf("record rejected enrollment invitation: %w", auditErr))
+		if err := event.Dispatch(r, events.EnrollmentInvitation{ActorID: actor.ID, UserID: target.ID, Outcome: events.RejectedAlreadyEnrolled}); err != nil {
+			return web.Fail(fmt.Errorf("record rejected enrollment invitation: %w", err))
 		}
 		return web.Invalid("general", "This account has already enrolled.")
 	}
 	if errors.Is(err, errUserDisabled) {
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), auditTarget, "invitation.issued", "rejected_disabled_account"); auditErr != nil {
-			return web.Fail(fmt.Errorf("record rejected enrollment invitation: %w", auditErr))
+		if err := event.Dispatch(r, events.EnrollmentInvitation{ActorID: actor.ID, UserID: target.ID, Outcome: events.RejectedDisabledAccount}); err != nil {
+			return web.Fail(fmt.Errorf("record rejected enrollment invitation: %w", err))
 		}
 		return web.Invalid("general", "Disabled accounts cannot receive enrollment invitations.")
 	}

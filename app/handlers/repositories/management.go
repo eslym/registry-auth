@@ -7,12 +7,13 @@ import (
 	"github.com/distribution/reference"
 	godigest "github.com/opencontainers/go-digest"
 	"go.laravel.com/auth"
+	"go.laravel.com/event"
 	"go.laravel.com/inertia"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"github.com/eslym/registry-auth/app/actions"
+	"github.com/eslym/registry-auth/app/events"
 	"github.com/eslym/registry-auth/app/models"
 	"github.com/eslym/registry-auth/app/policies"
 	"github.com/eslym/registry-auth/app/registry"
@@ -57,8 +58,10 @@ func DeleteTag(r *web.Request) *web.Response {
 	}
 	if err := auth.Authorize(r, policies.DeleteRepositoryContent(form.Repository)); err != nil {
 		user := models.CurrentUser(r)
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), form.Repository+":"+form.Tag, "repository.tag.deleted", "failure"); auditErr != nil {
-			return web.Fail(errors.Join(err, auditErr))
+		if dispatchErr := event.Dispatch(r, events.RepositoryTagDeletion{
+			UserID: user.ID, Repository: form.Repository, Tag: form.Tag, Outcome: events.Failure,
+		}); dispatchErr != nil {
+			return web.Fail(errors.Join(err, dispatchErr))
 		}
 		return web.Fail(err)
 	}
@@ -88,8 +91,10 @@ func DeleteManifest(r *web.Request) *web.Response {
 	}
 	if err := auth.Authorize(r, policies.DeleteRepositoryContent(form.Repository)); err != nil {
 		user := models.CurrentUser(r)
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), form.Repository+"@"+form.Digest, "repository.manifest.deleted", "failure"); auditErr != nil {
-			return web.Fail(errors.Join(err, auditErr))
+		if dispatchErr := event.Dispatch(r, events.RepositoryManifestDeletion{
+			UserID: user.ID, Repository: form.Repository, Digest: form.Digest, Outcome: events.Failure,
+		}); dispatchErr != nil {
+			return web.Fail(errors.Join(err, dispatchErr))
 		}
 		return web.Fail(err)
 	}

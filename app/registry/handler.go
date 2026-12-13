@@ -32,8 +32,10 @@ import (
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
+	"go.laravel.com/event"
 	"go.laravel.com/model"
 
+	"github.com/eslym/registry-auth/app/events"
 	"github.com/eslym/registry-auth/app/models"
 )
 
@@ -465,23 +467,32 @@ func (h *Handler) admitMutation(ctx context.Context) (func(), error) {
 }
 
 func (h *Handler) DeleteTag(ctx context.Context, userID int64, repositoryName, tag string) error {
-	return h.deleteRepositoryContent(ctx, userID, repositoryName, tag, "", "repository.tag.deleted")
+	return h.deleteRepositoryContent(ctx, userID, repositoryName, tag, "")
 }
 
 func (h *Handler) DeleteManifest(ctx context.Context, userID int64, repositoryName, digestValue string) error {
-	return h.deleteRepositoryContent(ctx, userID, repositoryName, "", digestValue, "repository.manifest.deleted")
+	return h.deleteRepositoryContent(ctx, userID, repositoryName, "", digestValue)
 }
 
-func (h *Handler) deleteRepositoryContent(ctx context.Context, userID int64, repositoryName, tag, digestValue, auditEvent string) (result error) {
-	actor := models.AuditUser(userID)
-	auditAttempted := false
+func (h *Handler) deleteRepositoryContent(ctx context.Context, userID int64, repositoryName, tag, digestValue string) (result error) {
+	dispatch := func(ctx context.Context, outcome events.Outcome) error {
+		if tag != "" {
+			return event.Dispatch(h.tokenDB.Context(ctx), events.RepositoryTagDeletion{
+				UserID: userID, Repository: repositoryName, Tag: tag, Outcome: outcome,
+			})
+		}
+		return event.Dispatch(h.tokenDB.Context(ctx), events.RepositoryManifestDeletion{
+			UserID: userID, Repository: repositoryName, Digest: digestValue, Outcome: outcome,
+		})
+	}
+	dispatchAttempted := false
 	defer func() {
-		if result == nil || auditAttempted {
+		if result == nil || dispatchAttempted {
 			return
 		}
-		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		eventCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		result = errors.Join(result, h.auditContentChange(auditCtx, actor, repositoryName, tag, digestValue, auditEvent, "failure"))
+		result = errors.Join(result, dispatch(eventCtx, events.Failure))
 	}()
 
 	h.requests.RLock()
@@ -576,9 +587,9 @@ func (h *Handler) deleteRepositoryContent(ctx context.Context, userID int64, rep
 		}
 		return operationErr
 	}
-	auditAttempted = true
-	if err := h.auditContentChange(ctx, actor, repositoryName, tag, digestValue, auditEvent, "success"); err != nil {
-		return fmt.Errorf("record content deletion audit event: %w", err)
+	dispatchAttempted = true
+	if err := dispatch(ctx, events.Success); err != nil {
+		return fmt.Errorf("dispatch content deletion: %w", err)
 	}
 	return nil
 }
@@ -594,25 +605,14 @@ func (h *Handler) untagManagedContent(ctx context.Context, repository distributi
 	return nil
 }
 
-func (h *Handler) auditContentChange(ctx context.Context, actor, repositoryName, tag, digest, event, outcome string) error {
-	target := repositoryName + "@" + digest
-	if tag != "" {
-		target = repositoryName + ":" + tag
-	}
-	record := models.SecurityAuditEvent{
-		Actor: actor, Target: target, Event: event, Outcome: outcome, OccurredAt: date.Now(ctx).Unix(),
-	}
-	return model.Create(h.tokenDB.Context(ctx), &record)
-}
-
 // SetMaintenance persists the barrier before waiting for admitted mutations.
-func (h *Handler) SetMaintenance(ctx context.Context, blocked bool, actor string) error {
+func (h *Handler) SetMaintenance(ctx context.Context, blocked bool, userID int64) error {
 	h.maintenanceMu.Lock()
 	defer h.maintenanceMu.Unlock()
-	return h.setMaintenanceLocked(ctx, blocked, actor)
+	return h.setMaintenanceLocked(ctx, blocked, userID)
 }
 
-func (h *Handler) setMaintenanceLocked(ctx context.Context, blocked bool, actor string) error {
+func (h *Handler) setMaintenanceLocked(ctx context.Context, blocked bool, userID int64) error {
 	h.admissionMu.Lock()
 	h.writesBlocked = true
 	h.admissionMu.Unlock()
@@ -621,7 +621,7 @@ func (h *Handler) setMaintenanceLocked(ctx context.Context, blocked bool, actor 
 
 	update := func(tx context.Context, blocked, ready bool, stateOutcome string) error {
 		updated, err := model.Query[models.RegistryMaintenance]().WhereEq("id", 1).Update(tx, db.Values{
-			"blocked": blocked, "ready": ready, "actor": actor,
+			"blocked": blocked, "ready": ready, "actor": fmt.Sprintf("user:%d", userID),
 			"outcome": stateOutcome, "updated_at_unix": updatedAt,
 		})
 		if err != nil {
@@ -636,13 +636,6 @@ func (h *Handler) setMaintenanceLocked(ctx context.Context, blocked bool, actor 
 	if blocked {
 		finalOutcome = "blocked"
 	}
-	audit := func(tx context.Context) error {
-		event := models.SecurityAuditEvent{
-			Actor: actor, Target: "registry", Event: "maintenance." + finalOutcome,
-			Outcome: "success", OccurredAt: updatedAt,
-		}
-		return model.Create(tx, &event)
-	}
 	persistState := func(persistCtx context.Context, blocked, ready bool, stateOutcome string) error {
 		return db.Transaction(h.tokenDB.Context(persistCtx), func(tx context.Context) error {
 			return update(tx, blocked, ready, stateOutcome)
@@ -656,17 +649,15 @@ func (h *Handler) setMaintenanceLocked(ctx context.Context, blocked bool, actor 
 			return errors.Join(cause, fmt.Errorf("persist fail-closed maintenance state: %w", err))
 		}
 
-		auditCtx, cancelAudit := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancelAudit()
-		err = db.Transaction(h.tokenDB.Context(auditCtx), func(tx context.Context) error {
-			event := models.SecurityAuditEvent{
-				Actor: actor, Target: "registry", Event: "maintenance.failed",
-				Outcome: "failure", OccurredAt: updatedAt,
-			}
-			return model.Create(tx, &event)
+		eventCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		err = db.Transaction(h.tokenDB.Context(eventCtx), func(tx context.Context) error {
+			return event.Dispatch(tx, events.RegistryMaintenanceTransition{
+				UserID: userID, Blocked: blocked, Outcome: events.Failure,
+			})
 		})
 		if err != nil {
-			return errors.Join(cause, fmt.Errorf("audit failed maintenance transition: %w", err))
+			return errors.Join(cause, fmt.Errorf("dispatch failed maintenance transition: %w", err))
 		}
 		return cause
 	}
@@ -681,7 +672,9 @@ func (h *Handler) setMaintenanceLocked(ctx context.Context, blocked bool, actor 
 		if err := update(tx, blocked, true, finalOutcome); err != nil {
 			return err
 		}
-		return audit(tx)
+		return event.Dispatch(tx, events.RegistryMaintenanceTransition{
+			UserID: userID, Blocked: blocked, Outcome: events.Success,
+		})
 	})
 	if err != nil {
 		return persistFailure(err)
@@ -694,26 +687,26 @@ func (h *Handler) setMaintenanceLocked(ctx context.Context, blocked bool, actor 
 	return nil
 }
 
-func (h *Handler) GarbageCollect(ctx context.Context, actor string) error {
+func (h *Handler) GarbageCollect(ctx context.Context, userID int64) error {
 	h.maintenanceMu.Lock()
 	defer h.maintenanceMu.Unlock()
 
-	if err := h.setMaintenanceLocked(ctx, true, actor); err != nil {
+	if err := h.setMaintenanceLocked(ctx, true, userID); err != nil {
 		return err
 	}
 	err := h.collectGarbage(ctx)
 	err = errors.Join(err, h.reconcile(ctx))
 
-	outcome, auditOutcome := "collected", "success"
+	outcome, eventOutcome := "collected", events.Success
 	if err != nil {
-		outcome, auditOutcome = "failed", "failure"
+		outcome, eventOutcome = "failed", events.Failure
 	}
 	updatedAt := date.Now(ctx).Unix()
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	persistErr := db.Transaction(h.tokenDB.Context(persistCtx), func(tx context.Context) error {
 		updated, updateErr := model.Query[models.RegistryMaintenance]().WhereEq("id", 1).Update(tx, db.Values{
-			"blocked": true, "ready": err == nil, "actor": actor,
+			"blocked": true, "ready": err == nil, "actor": fmt.Sprintf("user:%d", userID),
 			"outcome": outcome, "updated_at_unix": updatedAt,
 		})
 		if updateErr != nil {
@@ -722,17 +715,13 @@ func (h *Handler) GarbageCollect(ctx context.Context, actor string) error {
 		if updated != 1 {
 			return fmt.Errorf("registry maintenance state is missing")
 		}
-		return model.Create(tx, &models.SecurityAuditEvent{
-			Actor: actor, Target: "registry", Event: "maintenance.garbage_collected",
-			Outcome: auditOutcome, OccurredAt: updatedAt,
-		})
+		return event.Dispatch(tx, events.RegistryGarbageCollection{UserID: userID, Outcome: eventOutcome})
 	})
 	if persistErr != nil {
-		auditErr := model.Create(h.tokenDB.Context(persistCtx), &models.SecurityAuditEvent{
-			Actor: actor, Target: "registry", Event: "maintenance.garbage_collected",
-			Outcome: "failure", OccurredAt: updatedAt,
+		dispatchErr := event.Dispatch(h.tokenDB.Context(persistCtx), events.RegistryGarbageCollection{
+			UserID: userID, Outcome: events.Failure,
 		})
-		return errors.Join(err, fmt.Errorf("persist garbage collection result: %w", persistErr), auditErr)
+		return errors.Join(err, fmt.Errorf("persist garbage collection result: %w", persistErr), dispatchErr)
 	}
 	return err
 }

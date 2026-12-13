@@ -11,9 +11,11 @@ import (
 	"go.laravel.com/crypt"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/event"
 	"go.laravel.com/hash"
 	"go.laravel.com/model"
 
+	"github.com/eslym/registry-auth/app/events"
 	"github.com/eslym/registry-auth/app/models"
 	"github.com/eslym/registry-auth/app/opaqueauth"
 	"github.com/eslym/registry-auth/app/services"
@@ -29,7 +31,7 @@ type ProtocolMessage struct {
 func EnrollmentResponse(ctx context.Context, invitation, value string) (ProtocolMessage, error) {
 	userID, err := invitedUser(ctx, invitation)
 	if err != nil {
-		return ProtocolMessage{}, rejectAuthentication(ctx, "unknown", "enrollment")
+		return ProtocolMessage{}, rejectAuthentication(ctx, nil, events.Enrollment)
 	}
 	server, err := opaqueServer(ctx)
 	if err != nil {
@@ -37,7 +39,7 @@ func EnrollmentResponse(ctx context.Context, invitation, value string) (Protocol
 	}
 	response, err := server.CreateRegistrationResponse(strconv.FormatInt(userID, 10), value)
 	if err != nil {
-		return ProtocolMessage{}, rejectAuthentication(ctx, models.AuditUser(userID), "enrollment")
+		return ProtocolMessage{}, rejectAuthentication(ctx, &userID, events.Enrollment)
 	}
 	return ProtocolMessage{Value: response}, nil
 }
@@ -48,7 +50,7 @@ func Enroll(ctx context.Context, invitation, value string) error {
 		return err
 	}
 	if err := server.ValidateRegistrationRecord(value); err != nil {
-		return rejectAuthentication(ctx, "unknown", "enrollment")
+		return rejectAuthentication(ctx, nil, events.Enrollment)
 	}
 	err = db.Transaction(ctx, func(ctx context.Context) error {
 		now := date.Now(ctx).Unix()
@@ -81,27 +83,27 @@ func Enroll(ctx context.Context, invitation, value string) error {
 		if updated != 1 {
 			return ErrAuthentication
 		}
-		event := "enrollment"
-		if record.Recovery {
-			event = "account.recovery.completed"
-		}
-		return AuditAuthentication(ctx, models.AuditUser(user.ID), models.AuditUser(user.ID), event, "success")
+		return event.Dispatch(ctx, events.EnrollmentCompleted{UserID: user.ID, Recovery: record.Recovery})
 	})
 	if err != nil {
-		return rejectAuthentication(ctx, "unknown", "enrollment")
+		return rejectAuthentication(ctx, nil, events.Enrollment)
 	}
 	return nil
 }
 
 func LoginResponse(ctx context.Context, email, value, binding string) (ProtocolMessage, error) {
-	return loginResponse(ctx, email, value, binding, "login")
+	return loginResponse(ctx, email, value, binding, events.Login)
 }
 
 func PasswordChangeResponse(ctx context.Context, email, value, binding string) (ProtocolMessage, error) {
-	return loginResponse(ctx, email, value, binding, "password.changed")
+	return loginResponse(ctx, email, value, binding, events.PasswordChange)
 }
 
-func loginResponse(ctx context.Context, email, value, binding, event string) (ProtocolMessage, error) {
+func CredentialConfirmationResponse(ctx context.Context, email, value, binding string) (ProtocolMessage, error) {
+	return loginResponse(ctx, email, value, binding, events.CredentialConfirmation)
+}
+
+func loginResponse(ctx context.Context, email, value, binding string, purpose events.AuthenticationPurpose) (ProtocolMessage, error) {
 	server, err := opaqueServer(ctx)
 	if err != nil {
 		return ProtocolMessage{}, err
@@ -127,7 +129,10 @@ func loginResponse(ctx context.Context, email, value, binding, event string) (Pr
 	}
 	start, err := server.StartLogin(identifier, registrationRecord, value)
 	if err != nil {
-		return ProtocolMessage{}, rejectAuthentication(ctx, "unknown", event)
+		if purpose == events.Login {
+			id = nil
+		}
+		return ProtocolMessage{}, rejectAuthentication(ctx, id, purpose)
 	}
 	encrypted, err := crypt.EncryptString(ctx, start.ServerLoginState)
 	if err != nil {
@@ -160,10 +165,18 @@ func loginResponse(ctx context.Context, email, value, binding, event string) (Pr
 func FinishLogin(ctx context.Context, tx, value, binding string) (*models.User, error) {
 	user, err := finishLogin(ctx, tx, value, binding)
 	if err != nil {
-		return nil, rejectAuthentication(ctx, "unknown", "login")
+		return nil, rejectAuthentication(ctx, nil, events.Login)
 	}
-	if err := AuditAuthentication(ctx, models.AuditUser(user.ID), models.AuditUser(user.ID), "login", "success"); err != nil {
+	if err := event.Dispatch(ctx, events.UserLoggedIn{UserID: user.ID}); err != nil {
 		return nil, errors.New("authentication unavailable")
+	}
+	return user, nil
+}
+
+func ConfirmCredential(ctx context.Context, userID int64, tx, value, binding string) (*models.User, error) {
+	user, err := finishLogin(ctx, tx, value, binding)
+	if err != nil || user.ID != userID {
+		return nil, rejectAuthentication(ctx, &userID, events.CredentialConfirmation)
 	}
 	return user, nil
 }
@@ -188,7 +201,7 @@ func finishLogin(ctx context.Context, tx, value, binding string) (*models.User, 
 		return nil
 	})
 	if err != nil {
-		return nil, rejectAuthentication(ctx, "unknown", "login")
+		return nil, err
 	}
 	server, err := opaqueServer(ctx)
 	if err != nil {
@@ -221,29 +234,28 @@ func PasswordChangeRegistrationResponse(ctx context.Context, userID int64, value
 	id := strconv.FormatInt(userID, 10)
 	response, err := server.CreateRegistrationResponse(id, value)
 	if err != nil {
-		return ProtocolMessage{}, rejectAuthentication(ctx, models.AuditUser(userID), "password.changed")
+		return ProtocolMessage{}, rejectAuthentication(ctx, &userID, events.PasswordChange)
 	}
 	return ProtocolMessage{Value: response}, nil
 }
 
 func ChangePassword(ctx context.Context, userID int64, tx, value, binding, registrationRecord string) error {
-	target := models.AuditUser(userID)
 	server, err := opaqueServer(ctx)
 	if err == nil {
 		err = server.ValidateRegistrationRecord(registrationRecord)
 	}
 	if err != nil {
-		return rejectAuthentication(ctx, target, "password.changed")
+		return rejectAuthentication(ctx, &userID, events.PasswordChange)
 	}
 
 	user, err := finishLogin(ctx, tx, value, binding)
 	if err != nil || user.ID != userID {
-		return rejectAuthentication(ctx, target, "password.changed")
+		return rejectAuthentication(ctx, &userID, events.PasswordChange)
 	}
 	opaqueOnlyPassword := NewOpaqueOnlyPassword()
 	passwordHash, err := hash.Make(ctx, opaqueOnlyPassword)
 	if err != nil {
-		if auditErr := AuditAuthentication(ctx, target, target, "password.changed", "rejected"); auditErr != nil {
+		if err := event.Dispatch(ctx, events.PasswordUpdate{UserID: userID, Outcome: events.Rejected}); err != nil {
 			return errors.New("could not record password change outcome")
 		}
 		return errors.New("could not update password credentials")
@@ -261,10 +273,10 @@ func ChangePassword(ctx context.Context, userID int64, tx, value, binding, regis
 		if changed != 1 {
 			return ErrAuthentication
 		}
-		return AuditAuthentication(ctx, target, target, "password.changed", "success")
+		return event.Dispatch(ctx, events.PasswordUpdate{UserID: userID, Outcome: events.Success})
 	})
 	if err != nil {
-		if auditErr := AuditAuthentication(ctx, target, target, "password.changed", "rejected"); auditErr != nil {
+		if err := event.Dispatch(ctx, events.PasswordUpdate{UserID: userID, Outcome: events.Rejected}); err != nil {
 			return errors.New("could not record password change outcome")
 		}
 		return errors.New("could not update password credentials")
@@ -299,8 +311,8 @@ func decodeMessage(value string) ([]byte, error) {
 	return base64.RawURLEncoding.Strict().DecodeString(value)
 }
 
-func rejectAuthentication(ctx context.Context, target, event string) error {
-	if err := AuditAuthentication(ctx, "browser", target, event, "rejected"); err != nil {
+func rejectAuthentication(ctx context.Context, userID *int64, purpose events.AuthenticationPurpose) error {
+	if err := event.Dispatch(ctx, events.BrowserAuthenticationRejected{UserID: userID, Purpose: purpose}); err != nil {
 		return errors.New("could not record authentication outcome")
 	}
 	return ErrAuthentication

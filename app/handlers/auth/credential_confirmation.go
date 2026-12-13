@@ -5,6 +5,7 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
+	"go.laravel.com/event"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
@@ -12,6 +13,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/eslym/registry-auth/app/actions"
+	"github.com/eslym/registry-auth/app/events"
 	"github.com/eslym/registry-auth/app/models"
 )
 
@@ -33,7 +35,7 @@ func StartCredentialConfirmation(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	user := models.CurrentUser(r)
-	message, err := actions.LoginResponse(r, user.Email, input.Value, "credential-confirmation:"+r.Session().ID())
+	message, err := actions.CredentialConfirmationResponse(r, user.Email, input.Value, "credential-confirmation:"+r.Session().ID())
 	if err != nil {
 		return web.Invalid("value", "Unable to confirm your password.")
 	}
@@ -45,11 +47,11 @@ func ConfirmCredential(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	user, err := actions.FinishLogin(r, input.Tx, input.Value, "credential-confirmation:"+r.Session().ID())
-	if err != nil || user.ID != models.CurrentUser(r).ID {
+	user, err := actions.ConfirmCredential(r, models.CurrentUser(r).ID, input.Tx, input.Value, "credential-confirmation:"+r.Session().ID())
+	if err != nil {
 		return web.Invalid("value", "Unable to confirm your password.")
 	}
-	if err := actions.AuditAuthentication(r, models.AuditUser(user.ID), models.AuditUser(user.ID), "credential.confirmed", "success"); err != nil {
+	if err := event.Dispatch(r, events.CredentialConfirmed{UserID: user.ID}); err != nil {
 		return web.Fail(err)
 	}
 	r.Session().Put("opaque_confirmed_user", user.ID)

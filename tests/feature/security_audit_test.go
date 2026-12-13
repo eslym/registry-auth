@@ -3,15 +3,55 @@ package feature_test
 import (
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"go.laravel.com/db"
 	"go.laravel.com/model"
+	"go.laravel.com/schema"
 
 	"github.com/eslym/registry-auth/app/models"
 	"github.com/eslym/registry-auth/database/factories"
+	"github.com/eslym/registry-auth/database/migrations"
 	"github.com/eslym/registry-auth/tests"
 )
+
+func TestInvalidLoginProofProducesOneRejection(t *testing.T) {
+	client := tests.New(t)
+	client.PostJSON("/login/finish", map[string]string{"tx": "expired", "value": "invalid"}).
+		AssertUnprocessable().AssertInvalid("email")
+	client.AssertDatabaseCount("security_audit_events", 1)
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor": "browser", "target": "unknown", "event": "login", "outcome": "rejected",
+	})
+}
+
+func TestCredentialConfirmationRejectionIsNotALogin(t *testing.T) {
+	client := tests.New(t)
+	user := client.Create(factories.User)
+	client.ActingAs(&user).PostJSON("/profile/password/confirm/finish", map[string]string{
+		"tx": "expired", "value": "invalid",
+	}).AssertUnprocessable().AssertInvalid("value")
+	client.AssertDatabaseCount("security_audit_events", 1)
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor": "browser", "target_type": "user", "target_id": user.ID,
+		"event": "credential.confirmed", "outcome": "rejected",
+	})
+}
+
+func TestUserCreationRollsBackWhenAuditCannotBeRecorded(t *testing.T) {
+	client := tests.New(t)
+	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	if err := schema.Drop(client.Context(), "security_audit_events"); err != nil {
+		t.Fatal(err)
+	}
+	client.ActingAs(&admin).Post("/admin/users", url.Values{
+		"name": {"Unrecorded"}, "email": {"unrecorded@example.test"},
+	}).AssertStatus(500)
+	client.AssertDatabaseMissing("users", db.Values{"email": "unrecorded@example.test"})
+	client.AssertDatabaseCount("enrollment_invitations", 0)
+}
 
 func TestOnlyAdministratorsCanInspectSecretFreeSecurityAuditHistory(t *testing.T) {
 	client := tests.New(t)
@@ -19,8 +59,8 @@ func TestOnlyAdministratorsCanInspectSecretFreeSecurityAuditHistory(t *testing.T
 	ordinary := client.Create(factories.User)
 
 	for _, event := range []models.SecurityAuditEvent{
-		{Actor: admin.Email, Target: "new@example.test", Event: "invitation.issued", Outcome: "success", OccurredAt: 1_800_000_000},
-		{Actor: "browser", Target: "unknown", Event: "login", Outcome: "rejected", OccurredAt: 1_800_000_001},
+		{ActorLiteral: admin.Email, TargetLiteral: "new@example.test", Event: "invitation.issued", Outcome: "success", OccurredAt: 1_800_000_000},
+		{ActorLiteral: "browser", TargetLiteral: "unknown", Event: "login", Outcome: "rejected", OccurredAt: 1_800_000_001},
 	} {
 		if err := model.Create(client.Context(), &event); err != nil {
 			t.Fatal(err)
@@ -48,7 +88,7 @@ func TestAuditHistoryFollowsUserIDsAcrossEmailChangesAndDeletion(t *testing.T) {
 	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 	target := client.Create(factories.User)
 	event := models.SecurityAuditEvent{
-		Actor: fmt.Sprintf("user:%d", admin.ID), Target: fmt.Sprintf("user:%d", target.ID),
+		ActorType: new("user"), ActorID: &admin.ID, TargetType: new("user"), TargetID: &target.ID,
 		Event: "user.updated", Outcome: "success", OccurredAt: 1_800_000_000,
 	}
 	if err := model.Create(client.Context(), &event); err != nil {
@@ -70,22 +110,63 @@ func TestAuditHistoryFollowsUserIDsAcrossEmailChangesAndDeletion(t *testing.T) {
 		AssertProp("events.0.target", fmt.Sprintf("User #%d", target.ID))
 }
 
-func TestAuditHistoryDistinguishesLegacyIDsFromResourceNames(t *testing.T) {
+func TestAuditUpgradeKeepsLegacyIDsAndLiteralTargetsDistinct(t *testing.T) {
+	conn := openRegistryFixture(t, filepath.Join(t.TempDir(), "history.sqlite"))
+	ctx := conn.Context(t.Context())
+	var previous []db.Migration
+	for _, migration := range migrations.All {
+		if migration.Name == "2026_12_13_000001_add_audit_subjects" {
+			break
+		}
+		previous = append(previous, migration)
+	}
+	if _, err := (db.Migrator{DB: conn, Migrations: previous}).Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for event, target := range map[string]string{
+		"user.updated": "user:42 (former@example.test)", "groups.updated": "42",
+		"group_memberships.updated": "42", "repository.tag.deleted": "user:42",
+		"invitation.issued": "former@example.test", "pat.created": "42",
+	} {
+		if err := db.Table("security_audit_events").Insert(ctx, db.Values{
+			"actor": "17", "target": target, "event": event, "outcome": "success", "occurred_at": 100,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := (db.Migrator{DB: conn, Migrations: migrations.All}).Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := model.Query[models.SecurityAuditEvent]().Get(ctx)
+	if err != nil || len(rows) != 6 {
+		t.Fatalf("upgrade returned %d events: %v", len(rows), err)
+	}
+	want := map[string]string{
+		"user.updated": "User #42", "groups.updated": "Group #42",
+		"group_memberships.updated": "User #42", "repository.tag.deleted": "user:42",
+		"invitation.issued": "former@example.test", "pat.created": "42",
+	}
+	for _, row := range rows {
+		if row.ActorLabel() != "User #17" || row.TargetLabel() != want[row.Event] {
+			t.Errorf("%s: got %q -> %q", row.Event, row.ActorLabel(), row.TargetLabel())
+		}
+	}
+}
+
+func TestAuditHistoryDistinguishesModelReferencesFromResourceNames(t *testing.T) {
 	client := tests.New(t)
 	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 	group := models.Group{Name: "Developers"}
 	if err := model.Create(client.Context(), &group); err != nil {
 		t.Fatal(err)
 	}
-	actor := fmt.Sprint(admin.ID)
-	tag := "user:" + actor
+	tag := fmt.Sprintf("user:%d", admin.ID)
 	for _, event := range []models.SecurityAuditEvent{
-		{Actor: "local-operator", Target: tag, Event: "account.recovery.local", Outcome: "rejected"},
-		{Actor: actor, Target: tag + " (former@example.test)", Event: "user.updated"},
-		{Actor: actor, Target: fmt.Sprint(group.ID), Event: "groups.updated"},
-		{Actor: actor, Target: actor, Event: "group_memberships.updated"},
-		{Actor: "previous@example.test", Target: tag, Event: "repository.tag.deleted"},
-		{Actor: actor, Target: fmt.Sprintf("group:%d", group.ID), Event: "group_authorization_rules.updated"},
+		{ActorLiteral: "local-operator", TargetLiteral: tag, Event: "account.recovery.local", Outcome: "rejected"},
+		{TargetType: new("group"), TargetID: &group.ID, Event: "groups.updated"},
+		{TargetType: new("user"), TargetID: &admin.ID, Event: "group_memberships.updated"},
+		{ActorLiteral: "previous@example.test", TargetLiteral: tag, Event: "repository.tag.deleted"},
+		{ActorType: new("user"), ActorID: &admin.ID, TargetType: new("group"), TargetID: &group.ID, Event: "group_authorization_rules.updated"},
 	} {
 		if err := model.Create(client.Context(), &event); err != nil {
 			t.Fatal(err)
@@ -98,9 +179,8 @@ func TestAuditHistoryDistinguishesLegacyIDsFromResourceNames(t *testing.T) {
 		AssertProp("events.1.target", tag).
 		AssertProp("events.2.target", admin.Email).
 		AssertProp("events.3.target", group.Name).
-		AssertProp("events.4.target", admin.Email).
-		AssertProp("events.5.actor", "Local operator").
-		AssertProp("events.5.target", tag)
+		AssertProp("events.4.actor", "Local operator").
+		AssertProp("events.4.target", tag)
 
 	group.Name = "Maintainers"
 	if err := model.Save(client.Context(), &group); err != nil {
@@ -121,7 +201,7 @@ func TestAdministratorsCanPageThroughAuditHistory(t *testing.T) {
 	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
 	for i := 1; i <= 51; i++ {
 		event := models.SecurityAuditEvent{
-			Actor: "administrator", Target: fmt.Sprintf("target-%02d", i),
+			ActorLiteral: "administrator", TargetLiteral: fmt.Sprintf("target-%02d", i),
 			Event: "user.updated", Outcome: "success", OccurredAt: int64(i),
 		}
 		if err := model.Create(client.Context(), &event); err != nil {
@@ -155,6 +235,12 @@ func TestAuditHistoryDoesNotExposeEnrollmentInvitation(t *testing.T) {
 	}
 
 	page := client.ActingAs(&admin).Get("/admin/audit").AssertOK().AssertInertia("Audit/Index")
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor_id": admin.ID, "actor_type": "user", "actor": "", "target_type": "user", "target": "",
+		"event": "invitation.issued",
+	})
+	page.AssertProp("events.0.actor", admin.Email).AssertProp("events.0.target", "invited@example.test").
+		AssertPropMissing("events.0.actor_id").AssertPropMissing("events.0.target_type")
 	if strings.Contains(page.Body, invitation) || strings.Contains(page.Body, strings.TrimPrefix(invitation, "https://registry.test/enroll#")) {
 		t.Fatal("audit history exposed an enrollment invitation")
 	}

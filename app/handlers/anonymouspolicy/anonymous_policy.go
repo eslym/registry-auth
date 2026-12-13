@@ -7,13 +7,14 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
+	"go.laravel.com/event"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"github.com/eslym/registry-auth/app/actions"
+	"github.com/eslym/registry-auth/app/events"
 	"github.com/eslym/registry-auth/app/models"
 	"github.com/eslym/registry-auth/app/registry"
 )
@@ -51,8 +52,8 @@ func Update(r *web.Request) *web.Response {
 	actor := models.CurrentUser(r)
 	input, err := r.Validate[UpdateInput]()
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), registry.AnonymousPrincipalID, "anonymous_policy.updated", "rejected"); auditErr != nil {
-			return web.Fail(auditErr)
+		if dispatchErr := event.Dispatch(r, events.AnonymousPolicyUpdated{ActorID: actor.ID, Outcome: events.Rejected}); dispatchErr != nil {
+			return web.Fail(dispatchErr)
 		}
 		return web.Fail(err)
 	}
@@ -75,11 +76,11 @@ func Update(r *web.Request) *web.Response {
 		}); err != nil {
 			return fmt.Errorf("save anonymous registry policy: %w", err)
 		}
-		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), registry.AnonymousPrincipalID, "anonymous_policy.updated", "success")
+		return event.Dispatch(ctx, events.AnonymousPolicyUpdated{ActorID: actor.ID, Outcome: events.Success})
 	})
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), registry.AnonymousPrincipalID, "anonymous_policy.updated", "rejected"); auditErr != nil {
-			return web.Fail(fmt.Errorf("%w; record rejected policy audit: %v", err, auditErr))
+		if dispatchErr := event.Dispatch(r, events.AnonymousPolicyUpdated{ActorID: actor.ID, Outcome: events.Rejected}); dispatchErr != nil {
+			return web.Fail(fmt.Errorf("%w; dispatch policy rejection: %v", err, dispatchErr))
 		}
 		return web.Fail(err)
 	}

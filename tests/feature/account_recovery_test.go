@@ -46,19 +46,20 @@ func TestAdministratorRecoveryInvitationEndsExistingAuthority(t *testing.T) {
 		t.Fatalf("recovery did not remove the old OPAQUE credential: %+v, %v", recovered, err)
 	}
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": models.AuditUser(admin.ID), "target": models.AuditUser(owner.ID), "event": "account.recovery.invitation_issued", "outcome": "success",
+		"actor_type": "user", "actor_id": admin.ID, "target_type": "user", "target_id": owner.ID,
+		"event": "account.recovery.invitation_issued", "outcome": "success",
 	})
 	audits, err := model.Query[models.SecurityAuditEvent]().Get(client.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, audit := range audits {
-		if strings.Contains(audit.Actor, "https://") || strings.Contains(audit.Target, "#") {
+		if strings.Contains(audit.ActorLiteral, "https://") || strings.Contains(audit.TargetLiteral, "#") {
 			t.Fatal("recovery invitation leaked into the security audit")
 		}
 	}
 	for _, audit := range audits {
-		if strings.Contains(audit.Actor, "retained-pat-secret") || strings.Contains(audit.Target, "retained-pat-secret") {
+		if strings.Contains(audit.ActorLiteral, "retained-pat-secret") || strings.Contains(audit.TargetLiteral, "retained-pat-secret") {
 			t.Fatal("recovery audit exposed a PAT secret")
 		}
 	}
@@ -74,7 +75,8 @@ func TestOnlyAdministratorsCanIssueRecoveryInvitations(t *testing.T) {
 		AssertForbidden()
 
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": models.AuditUser(actor.ID), "target": models.AuditUser(owner.ID), "event": "account.recovery.invitation_issued", "outcome": "rejected_unauthorized",
+		"actor_type": "user", "actor_id": actor.ID, "target_type": "user", "target_id": owner.ID,
+		"event": "account.recovery.invitation_issued", "outcome": "rejected_unauthorized",
 	})
 	current, err := model.Find[models.User](client.Context(), owner.ID)
 	if err != nil || current.OpaqueRecord == nil || *current.OpaqueRecord != "existing-record" {
@@ -96,7 +98,7 @@ func TestLocalAdministratorRecoveryCommandInvalidatesCredentials(t *testing.T) {
 		t.Fatalf("local recovery did not invalidate the administrator's existing credential: %+v, %v", recovered, err)
 	}
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": "local-operator", "target": models.AuditUser(owner.ID), "event": "account.recovery.local", "outcome": "success",
+		"actor": "local-operator", "target_type": "user", "target_id": owner.ID, "event": "account.recovery.local", "outcome": "success",
 	})
 }
 
@@ -126,7 +128,7 @@ func TestLocalAdministratorRecoveryRestoresDisabledOrUnenrolledAdministrator(t *
 				t.Fatalf("local recovery did not leave the administrator enabled for fresh enrollment: %+v, %v", recovered, err)
 			}
 			client.AssertDatabaseHas("security_audit_events", db.Values{
-				"actor": "local-operator", "target": models.AuditUser(owner.ID), "event": "account.recovery.local", "outcome": "success",
+				"actor": "local-operator", "target_type": "user", "target_id": owner.ID, "event": "account.recovery.local", "outcome": "success",
 			})
 		})
 	}

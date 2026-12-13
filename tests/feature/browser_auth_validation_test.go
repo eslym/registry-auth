@@ -40,7 +40,7 @@ func TestBootstrapAcceptsLoopbackHTTPAndRejectsRemoteHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": "local-operator", "target": models.AuditUser(admin.ID), "event": "bootstrap", "outcome": "success",
+		"actor": "local-operator", "target_type": "user", "target_id": admin.ID, "event": "bootstrap", "outcome": "success",
 	})
 }
 

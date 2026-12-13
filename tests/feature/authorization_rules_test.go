@@ -33,7 +33,8 @@ func TestAdministratorsCanPersistOrderedUserAuthorizationRules(t *testing.T) {
 		AssertProp("rules.0.expression", `resource_name == "team/private"`).
 		AssertProp("rules.1.actions.0", "pull")
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": fmt.Sprintf("user:%d", admin.ID), "target": fmt.Sprintf("user:%d", user.ID), "event": "authorization_rules.updated", "outcome": "success",
+		"actor_type": "user", "actor_id": admin.ID, "target_type": "user", "target_id": user.ID,
+		"event": "authorization_rules.updated", "outcome": "success",
 	})
 
 	result, err := registry.Evaluate([]registry.AuthorizationRule{
@@ -69,7 +70,7 @@ func TestOnlyAdministratorsCanEditAuthorizationRulesAndInvalidRulesStayInactive(
 	}).AssertUnprocessable().AssertInvalid("rules")
 	client.AssertDatabaseCount("user_authorization_rules", 0)
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": fmt.Sprintf("user:%d", admin.ID), "target": fmt.Sprintf("user:%d", user.ID),
+		"actor_type": "user", "actor_id": admin.ID, "target_type": "user", "target_id": user.ID,
 		"event": "authorization_rules.updated", "outcome": "rejected",
 	})
 }

@@ -12,10 +12,12 @@ import (
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/event"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
 
+	"github.com/eslym/registry-auth/app/events"
 	"github.com/eslym/registry-auth/app/models"
 	"github.com/eslym/registry-auth/app/opaqueauth"
 	"github.com/eslym/registry-auth/app/registry"
@@ -75,20 +77,15 @@ func BootstrapAdministrator(ctx context.Context, origin, name, email string, lif
 		if err != nil {
 			return err
 		}
-		return AuditAuthentication(ctx, "local-operator", models.AuditUser(user.ID), "bootstrap", "success")
+		return event.Dispatch(ctx, events.AdministratorBootstrap{UserID: user.ID, Outcome: events.Success})
 	})
 	if err != nil {
-		if auditErr := AuditAuthentication(ctx, "local-operator", strings.ToLower(email), "bootstrap", "rejected"); auditErr != nil {
-			return "", auditErr
+		if err := event.Dispatch(ctx, events.AdministratorBootstrap{Email: strings.ToLower(email), Outcome: events.Rejected}); err != nil {
+			return "", err
 		}
 		return "", err
 	}
 	return strings.TrimRight(origin, "/") + "/enroll#" + invitation, nil
-}
-
-func AuditAuthentication(ctx context.Context, actor, target, event, outcome string) error {
-	audit := models.SecurityAuditEvent{Actor: actor, Target: target, Event: event, Outcome: outcome, OccurredAt: date.Now(ctx).Unix()}
-	return model.Create(ctx, &audit)
 }
 
 func NewEnrollmentInvitation(ctx context.Context, userID int64, lifetime time.Duration) (string, error) {

@@ -9,6 +9,7 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
+	"go.laravel.com/event"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
@@ -16,6 +17,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/eslym/registry-auth/app/actions"
+	"github.com/eslym/registry-auth/app/events"
 	"github.com/eslym/registry-auth/app/models"
 	"github.com/eslym/registry-auth/app/services"
 )
@@ -94,10 +96,10 @@ func Store(r *web.Request) *web.Response {
 		if err != nil {
 			return err
 		}
-		if err := actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), models.AuditUser(created.ID), "user.created", "success"); err != nil {
+		if err := event.Dispatch(ctx, events.UserCreated{ActorID: actor.ID, UserID: created.ID}); err != nil {
 			return err
 		}
-		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), models.AuditUser(created.ID), "invitation.issued", "success")
+		return event.Dispatch(ctx, events.EnrollmentInvitation{ActorID: actor.ID, UserID: created.ID, Outcome: events.Success})
 	})
 	if err != nil {
 		return web.Fail(err)
@@ -138,20 +140,14 @@ func Update(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	auditTarget := models.AuditUser(target.ID)
-	event := ""
+	update := events.UserUpdate{ActorID: actor.ID, UserID: target.ID}
 	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
 		current, err := model.Find[models.User](ctx, target.ID)
 		if err != nil {
 			return err
 		}
-		event = "user.updated"
-		if !current.Disabled && form.Disabled {
-			event = "user.disabled"
-		}
-		if current.Administrator && !form.Administrator && event != "user.disabled" {
-			event = "user.demoted"
-		}
+		update.Disabling = !current.Disabled && form.Disabled
+		update.Demoting = current.Administrator && !form.Administrator
 		if err := ensureLastEnabledAdministratorRemains(ctx, current, form.Administrator && !form.Disabled); err != nil {
 			return err
 		}
@@ -173,11 +169,13 @@ func Update(r *web.Request) *web.Response {
 		}); err != nil {
 			return fmt.Errorf("update user: %w", err)
 		}
-		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), auditTarget, event, "success")
+		update.Outcome = events.Success
+		return event.Dispatch(ctx, update)
 	})
 	if errors.Is(err, errLastEnabledAdministrator) {
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), auditTarget, event, "rejected_last_administrator"); auditErr != nil {
-			return web.Fail(fmt.Errorf("record rejected user update: %w", auditErr))
+		update.Outcome = events.RejectedLastAdministrator
+		if err := event.Dispatch(r, update); err != nil {
+			return web.Fail(fmt.Errorf("record rejected user update: %w", err))
 		}
 		return web.Invalid("general", "The last enabled administrator cannot be disabled or demoted.")
 	}
@@ -197,7 +195,6 @@ func Destroy(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	auditTarget := models.AuditUser(target.ID)
 	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
 		current, err := model.Find[models.User](ctx, target.ID)
 		if err != nil {
@@ -221,11 +218,11 @@ func Destroy(r *web.Request) *web.Response {
 		if err := model.Delete(ctx, &current); err != nil {
 			return fmt.Errorf("delete user: %w", err)
 		}
-		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), auditTarget, "user.deleted", "success")
+		return event.Dispatch(ctx, events.UserDeletion{ActorID: actor.ID, UserID: target.ID, Outcome: events.Success})
 	})
 	if errors.Is(err, errLastEnabledAdministrator) {
-		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), auditTarget, "user.deleted", "rejected_last_administrator"); auditErr != nil {
-			return web.Fail(fmt.Errorf("record rejected user deletion: %w", auditErr))
+		if err := event.Dispatch(r, events.UserDeletion{ActorID: actor.ID, UserID: target.ID, Outcome: events.RejectedLastAdministrator}); err != nil {
+			return web.Fail(fmt.Errorf("record rejected user deletion: %w", err))
 		}
 		return web.Invalid("general", "The last enabled administrator cannot be deleted.")
 	}

@@ -8,8 +8,10 @@ import (
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/event"
 	"go.laravel.com/model"
 
+	"github.com/eslym/registry-auth/app/events"
 	"github.com/eslym/registry-auth/app/models"
 )
 
@@ -19,11 +21,11 @@ var (
 )
 
 func IssueRecoveryInvitation(ctx context.Context, actor, target *models.User, lifetime time.Duration) (string, error) {
-	return issueRecoveryInvitation(ctx, models.AuditUser(actor.ID), target, lifetime, false)
+	return issueRecoveryInvitation(ctx, &actor.ID, target, lifetime)
 }
 
-func issueRecoveryInvitation(ctx context.Context, actor string, target *models.User, lifetime time.Duration, localRecovery bool) (string, error) {
-	auditTarget := models.AuditUser(target.ID)
+func issueRecoveryInvitation(ctx context.Context, administratorID *int64, target *models.User, lifetime time.Duration) (string, error) {
+	localRecovery := administratorID == nil
 	var invitation string
 	err := db.TransactionWithAttempts(ctx, 3, func(ctx context.Context) error {
 		current, err := model.Find[models.User](ctx, target.ID)
@@ -79,21 +81,21 @@ func issueRecoveryInvitation(ctx context.Context, actor string, target *models.U
 		if err != nil {
 			return err
 		}
-		if err := AuditAuthentication(ctx, actor, auditTarget, "account.recovery.invitation_issued", "success"); err != nil {
+		if err := event.Dispatch(ctx, events.RecoveryInvitation{AdministratorID: administratorID, UserID: current.ID, Outcome: events.Success}); err != nil {
 			return err
 		}
 		if localRecovery {
-			return AuditAuthentication(ctx, actor, auditTarget, "account.recovery.local", "success")
+			return event.Dispatch(ctx, events.LocalRecovery{UserID: current.ID, Outcome: events.Success})
 		}
 		return nil
 	})
 	if err != nil {
-		outcome := "rejected"
+		outcome := events.Rejected
 		if errors.Is(err, ErrRecoveryNotEligible) {
-			outcome = "rejected_ineligible"
+			outcome = events.RejectedIneligible
 		}
-		if auditErr := AuditAuthentication(ctx, actor, auditTarget, "account.recovery.invitation_issued", outcome); auditErr != nil {
-			return "", fmt.Errorf("record rejected recovery invitation: %w", auditErr)
+		if err := event.Dispatch(ctx, events.RecoveryInvitation{AdministratorID: administratorID, UserID: target.ID, Outcome: outcome}); err != nil {
+			return "", fmt.Errorf("record rejected recovery invitation: %w", err)
 		}
 		return "", err
 	}
@@ -104,15 +106,15 @@ func RecoverAdministrator(ctx context.Context, email, origin string, lifetime ti
 	user, err := model.Query[models.User]().WhereEq("email", email).
 		WhereEq("administrator", true).First(ctx)
 	if err != nil {
-		if auditErr := AuditAuthentication(ctx, "local-operator", email, "account.recovery.local", "rejected"); auditErr != nil {
-			return "", fmt.Errorf("record rejected local recovery: %w", auditErr)
+		if err := event.Dispatch(ctx, events.LocalRecovery{Email: email, Outcome: events.Rejected}); err != nil {
+			return "", fmt.Errorf("record rejected local recovery: %w", err)
 		}
 		if db.IsNotFound(err) {
 			return "", ErrRecoveryNotEligible
 		}
 		return "", err
 	}
-	invitation, err := issueRecoveryInvitation(ctx, "local-operator", &user, lifetime, true)
+	invitation, err := issueRecoveryInvitation(ctx, nil, &user, lifetime)
 	if err != nil {
 		return "", err
 	}
