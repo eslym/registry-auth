@@ -198,7 +198,7 @@
 							rows="3"
 							required
 							class="mt-1 block w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm font-normal"
-							placeholder="resource_type == "repository" &amp;&amp; glob("library/**", resource_name)"
+							placeholder={'resource_type == "repository" &amp;&amp; glob("library/**", resource_name)'}
 						></textarea>
 					</label>
 					<p class="mt-3 text-sm font-medium">Permitted action</p>

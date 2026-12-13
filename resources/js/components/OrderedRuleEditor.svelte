@@ -86,7 +86,7 @@
 					rows="3"
 					required
 					class="mt-1 block w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm font-normal dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
-					placeholder="resource_type == "repository" &amp;&amp; glob("library/**", resource_name)"
+					placeholder={'resource_type == "repository" &amp;&amp; glob("library/**", resource_name)'}
 				></textarea>
 			</label>
 			<RuleActionsInput bind:actions={rule.actions} />

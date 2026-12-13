@@ -6,11 +6,7 @@ import { render } from 'svelte/server';
 
 type PageModule = { default: Component; layout?: Component | Component[] };
 
-const pages = import.meta.env.SSR
-	? import.meta.glob<PageModule>('./pages/**/*.svelte', {
-			eager: true
-		})
-	: import.meta.glob<PageModule>('./pages/**/*.svelte');
+const pages = import.meta.glob<PageModule>('./pages/**/*.svelte');
 
 const cached = new Map<string, Promise<PageModule>>();
 
@@ -24,21 +20,18 @@ void createInertiaApp({
 		if (!module) {
 			throw new Error(`Page module not found: ${path}`);
 		}
-		const resolved = typeof module === 'function' ? module() : Promise.resolve(module);
-		cached.set(
-			path,
-			resolved.then(
-				({ default: page, layout }) =>
-					<PageModule>{
-						default: page,
-						layout: layout
-							? Array.isArray(layout)
-								? [GlobalLayout, ...layout]
-								: [GlobalLayout, layout]
-							: [GlobalLayout]
-					}
-			)
+		const resolved = (typeof module === 'function' ? module() : Promise.resolve(module)).then(
+			({ default: page, layout }) =>
+				<PageModule>{
+					default: page,
+					layout: layout
+						? Array.isArray(layout)
+							? [GlobalLayout, ...layout]
+							: [GlobalLayout, layout]
+						: [GlobalLayout]
+				}
 		);
+		cached.set(path, resolved);
 		return resolved;
 	},
 	setup({ el, App, props }) {
