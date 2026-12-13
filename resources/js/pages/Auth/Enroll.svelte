@@ -29,7 +29,7 @@
 	import { Input } from '$lib/components/ui/input';
 	import FormErrors from '$lib/components/app/FormErrors.svelte';
 	import { Button } from '$lib/components/ui/button';
-	import Spinner from '$lib/components/ui/spinner/spinner.svelte';
+	import { Spinner } from '$lib/components/ui/spinner';
 	import { z } from 'zod/mini';
 	import { toast } from 'svelte-sonner';
 
