@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"strconv"
 
 	"go.laravel.com/auth"
 )
@@ -16,6 +17,9 @@ type SecurityAuditEvent struct {
 }
 
 func (SecurityAuditEvent) TableName() string { return "security_audit_events" }
+
+func AuditUser(id int64) string  { return "user:" + strconv.FormatInt(id, 10) }
+func AuditGroup(id int64) string { return "group:" + strconv.FormatInt(id, 10) }
 
 func ViewSecurityAuditHistory() auth.Ability[User] {
 	return func(_ context.Context, user *User) error {

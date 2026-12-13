@@ -57,7 +57,7 @@ func DeleteTag(r *web.Request) *web.Response {
 	}
 	if err := auth.Authorize(r, policies.DeleteRepositoryContent(form.Repository)); err != nil {
 		user := models.CurrentUser(r)
-		if auditErr := actions.AuditAuthentication(r, user.Email, form.Repository+":"+form.Tag, "repository.tag.deleted", "failure"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), form.Repository+":"+form.Tag, "repository.tag.deleted", "failure"); auditErr != nil {
 			return web.Fail(errors.Join(err, auditErr))
 		}
 		return web.Fail(err)
@@ -67,7 +67,7 @@ func DeleteTag(r *web.Request) *web.Response {
 	if service == nil {
 		return managementFailure(registry.ErrMaintenanceUnavailable)
 	}
-	if err := service.DeleteTag(r, user.ID, user.Email, form.Repository, form.Tag); err != nil {
+	if err := service.DeleteTag(r, user.ID, form.Repository, form.Tag); err != nil {
 		return managementFailure(err)
 	}
 
@@ -88,7 +88,7 @@ func DeleteManifest(r *web.Request) *web.Response {
 	}
 	if err := auth.Authorize(r, policies.DeleteRepositoryContent(form.Repository)); err != nil {
 		user := models.CurrentUser(r)
-		if auditErr := actions.AuditAuthentication(r, user.Email, form.Repository+"@"+form.Digest, "repository.manifest.deleted", "failure"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), form.Repository+"@"+form.Digest, "repository.manifest.deleted", "failure"); auditErr != nil {
 			return web.Fail(errors.Join(err, auditErr))
 		}
 		return web.Fail(err)
@@ -98,7 +98,7 @@ func DeleteManifest(r *web.Request) *web.Response {
 	if service == nil {
 		return managementFailure(registry.ErrMaintenanceUnavailable)
 	}
-	if err := service.DeleteManifest(r, user.ID, user.Email, form.Repository, form.Digest); err != nil {
+	if err := service.DeleteManifest(r, user.ID, form.Repository, form.Digest); err != nil {
 		return managementFailure(err)
 	}
 

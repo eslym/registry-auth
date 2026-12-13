@@ -51,7 +51,7 @@ func Update(r *web.Request) *web.Response {
 	actor := models.CurrentUser(r)
 	input, err := r.Validate[UpdateInput]()
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(actor.ID), registry.AnonymousPrincipalID, "anonymous_policy.updated", "rejected"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), registry.AnonymousPrincipalID, "anonymous_policy.updated", "rejected"); auditErr != nil {
 			return web.Fail(auditErr)
 		}
 		return web.Fail(err)
@@ -75,10 +75,10 @@ func Update(r *web.Request) *web.Response {
 		}); err != nil {
 			return fmt.Errorf("save anonymous registry policy: %w", err)
 		}
-		return actions.AuditAuthentication(ctx, fmt.Sprint(actor.ID), registry.AnonymousPrincipalID, "anonymous_policy.updated", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), registry.AnonymousPrincipalID, "anonymous_policy.updated", "success")
 	})
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(actor.ID), registry.AnonymousPrincipalID, "anonymous_policy.updated", "rejected"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), registry.AnonymousPrincipalID, "anonymous_policy.updated", "rejected"); auditErr != nil {
 			return web.Fail(fmt.Errorf("%w; record rejected policy audit: %v", err, auditErr))
 		}
 		return web.Fail(err)

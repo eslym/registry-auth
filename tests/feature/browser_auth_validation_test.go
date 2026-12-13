@@ -5,9 +5,12 @@ import (
 	"testing"
 	"time"
 
+	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
 
 	"github.com/eslym/registry-auth/app/actions"
+	"github.com/eslym/registry-auth/app/models"
 	"github.com/eslym/registry-auth/app/registry"
 	"github.com/eslym/registry-auth/tests"
 )
@@ -32,6 +35,13 @@ func TestBootstrapAcceptsLoopbackHTTPAndRejectsRemoteHTTP(t *testing.T) {
 	if !strings.HasPrefix(link, "http://localhost:8080/enroll#") {
 		t.Fatalf("bootstrap link = %q", link)
 	}
+	admin, err := model.Query[models.User]().WhereEq("email", "admin@example.test").First(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor": "local-operator", "target": models.AuditUser(admin.ID), "event": "bootstrap", "outcome": "success",
+	})
 }
 
 func TestBootstrapRejectsRemoteHTTPOrigin(t *testing.T) {

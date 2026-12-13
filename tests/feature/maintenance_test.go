@@ -52,7 +52,7 @@ func TestAdministratorsCanCollectGarbageWithoutReopeningWrites(t *testing.T) {
 		AssertOK().AssertInertia("Admin/Maintenance/Index").
 		AssertProp("blocked", true).AssertProp("ready", true).AssertProp("outcome", "collected")
 	app.clock.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": admin.Email, "target": "registry", "event": "maintenance.garbage_collected", "outcome": "success",
+		"actor": fmt.Sprintf("user:%d", admin.ID), "target": "registry", "event": "maintenance.garbage_collected", "outcome": "success",
 	})
 	writeRegistryRequest(t, app, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusServiceUnavailable)
 	app.clock.ActingAs(&admin).Get("/admin/maintenance").AssertOK().
@@ -466,7 +466,7 @@ func TestBlockedRegistryRejectsUploadsAcrossRestartAndPreservesReadChallenges(t 
 	app.clock.ActingAs(&admin).PostJSON("/admin/maintenance", map[string]string{"action": "block"}).
 		AssertOK().AssertInertia("Admin/Maintenance/Index").AssertProp("blocked", true).AssertProp("ready", true)
 	app.clock.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": admin.Email, "target": "registry", "event": "maintenance.blocked", "outcome": "success",
+		"actor": fmt.Sprintf("user:%d", admin.ID), "target": "registry", "event": "maintenance.blocked", "outcome": "success",
 	})
 
 	for _, request := range []struct{ method, path string }{
@@ -505,7 +505,7 @@ func TestFailedMaintenanceTransitionPersistsFailClosedState(t *testing.T) {
 	app.clock.ActingAs(&admin).Get("/admin/maintenance/status").AssertOK().
 		AssertJSON(map[string]any{"blocked": true, "ready": false, "outcome": "failed"})
 	app.clock.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": admin.Email, "target": "registry", "event": "maintenance.failed", "outcome": "failure",
+		"actor": fmt.Sprintf("user:%d", admin.ID), "target": "registry", "event": "maintenance.failed", "outcome": "failure",
 	})
 	app.restartRegistry(t)
 	writeRegistryRequest(t, app, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusServiceUnavailable)
@@ -525,14 +525,14 @@ func TestCanceledMaintenanceContextStillPersistsFailClosedState(t *testing.T) {
 	ctx, cancel := context.WithCancel(app.clock.Context())
 	cancel()
 
-	err := services.From(app.clock.Context()).Registry.SetMaintenance(ctx, true, admin.Email)
+	err := services.From(app.clock.Context()).Registry.SetMaintenance(ctx, true, models.AuditUser(admin.ID))
 	if err == nil {
 		t.Fatal("maintenance unexpectedly succeeded with a canceled request context")
 	}
 	app.clock.ActingAs(&admin).Get("/admin/maintenance/status").AssertOK().
 		AssertJSON(map[string]any{"blocked": true, "ready": false, "outcome": "failed"})
 	app.clock.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": admin.Email, "event": "maintenance.failed", "outcome": "failure",
+		"actor": fmt.Sprintf("user:%d", admin.ID), "event": "maintenance.failed", "outcome": "failure",
 	})
 	app.restartRegistry(t)
 	writeRegistryRequest(t, app, http.MethodPost, "/v2/team/app/blobs/uploads/", http.StatusServiceUnavailable)

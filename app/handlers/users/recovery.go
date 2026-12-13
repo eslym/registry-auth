@@ -22,7 +22,7 @@ func Recover(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if err := auth.Authorize(r, models.AdministerUsers()); err != nil {
-		if auditErr := actions.AuditAuthentication(r, actor.Email, target.Email, "account.recovery.invitation_issued", "rejected_unauthorized"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), models.AuditUser(target.ID), "account.recovery.invitation_issued", "rejected_unauthorized"); auditErr != nil {
 			return web.Fail(fmt.Errorf("record rejected recovery invitation: %w", auditErr))
 		}
 		return web.Fail(err)

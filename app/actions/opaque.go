@@ -37,7 +37,7 @@ func EnrollmentResponse(ctx context.Context, invitation, value string) (Protocol
 	}
 	response, err := server.CreateRegistrationResponse(strconv.FormatInt(userID, 10), value)
 	if err != nil {
-		return ProtocolMessage{}, rejectAuthentication(ctx, strconv.FormatInt(userID, 10), "enrollment")
+		return ProtocolMessage{}, rejectAuthentication(ctx, models.AuditUser(userID), "enrollment")
 	}
 	return ProtocolMessage{Value: response}, nil
 }
@@ -85,7 +85,7 @@ func Enroll(ctx context.Context, invitation, value string) error {
 		if record.Recovery {
 			event = "account.recovery.completed"
 		}
-		return AuditAuthentication(ctx, strconv.FormatInt(user.ID, 10), strconv.FormatInt(user.ID, 10), event, "success")
+		return AuditAuthentication(ctx, models.AuditUser(user.ID), models.AuditUser(user.ID), event, "success")
 	})
 	if err != nil {
 		return rejectAuthentication(ctx, "unknown", "enrollment")
@@ -162,7 +162,7 @@ func FinishLogin(ctx context.Context, tx, value, binding string) (*models.User, 
 	if err != nil {
 		return nil, rejectAuthentication(ctx, "unknown", "login")
 	}
-	if err := AuditAuthentication(ctx, strconv.FormatInt(user.ID, 10), strconv.FormatInt(user.ID, 10), "login", "success"); err != nil {
+	if err := AuditAuthentication(ctx, models.AuditUser(user.ID), models.AuditUser(user.ID), "login", "success"); err != nil {
 		return nil, errors.New("authentication unavailable")
 	}
 	return user, nil
@@ -221,13 +221,13 @@ func PasswordChangeRegistrationResponse(ctx context.Context, userID int64, value
 	id := strconv.FormatInt(userID, 10)
 	response, err := server.CreateRegistrationResponse(id, value)
 	if err != nil {
-		return ProtocolMessage{}, rejectAuthentication(ctx, id, "password.changed")
+		return ProtocolMessage{}, rejectAuthentication(ctx, models.AuditUser(userID), "password.changed")
 	}
 	return ProtocolMessage{Value: response}, nil
 }
 
 func ChangePassword(ctx context.Context, userID int64, tx, value, binding, registrationRecord string) error {
-	target := strconv.FormatInt(userID, 10)
+	target := models.AuditUser(userID)
 	server, err := opaqueServer(ctx)
 	if err == nil {
 		err = server.ValidateRegistrationRecord(registrationRecord)

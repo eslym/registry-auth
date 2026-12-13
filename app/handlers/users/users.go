@@ -94,10 +94,10 @@ func Store(r *web.Request) *web.Response {
 		if err != nil {
 			return err
 		}
-		if err := actions.AuditAuthentication(ctx, actor.Email, created.Email, "user.created", "success"); err != nil {
+		if err := actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), models.AuditUser(created.ID), "user.created", "success"); err != nil {
 			return err
 		}
-		return actions.AuditAuthentication(ctx, actor.Email, created.Email, "invitation.issued", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), models.AuditUser(created.ID), "invitation.issued", "success")
 	})
 	if err != nil {
 		return web.Fail(err)
@@ -138,14 +138,13 @@ func Update(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	previousTarget := ""
+	auditTarget := models.AuditUser(target.ID)
 	event := ""
 	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
 		current, err := model.Find[models.User](ctx, target.ID)
 		if err != nil {
 			return err
 		}
-		previousTarget = fmt.Sprintf("user:%d (%s)", current.ID, current.Email)
 		event = "user.updated"
 		if !current.Disabled && form.Disabled {
 			event = "user.disabled"
@@ -174,11 +173,10 @@ func Update(r *web.Request) *web.Response {
 		}); err != nil {
 			return fmt.Errorf("update user: %w", err)
 		}
-		updatedTarget := fmt.Sprintf("user:%d (%s)", current.ID, form.Email)
-		return actions.AuditAuthentication(ctx, actor.Email, updatedTarget, event, "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), auditTarget, event, "success")
 	})
 	if errors.Is(err, errLastEnabledAdministrator) {
-		if auditErr := actions.AuditAuthentication(r, actor.Email, previousTarget, event, "rejected_last_administrator"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), auditTarget, event, "rejected_last_administrator"); auditErr != nil {
 			return web.Fail(fmt.Errorf("record rejected user update: %w", auditErr))
 		}
 		return web.Invalid("general", "The last enabled administrator cannot be disabled or demoted.")
@@ -199,13 +197,12 @@ func Destroy(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	deletionTarget := ""
+	auditTarget := models.AuditUser(target.ID)
 	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
 		current, err := model.Find[models.User](ctx, target.ID)
 		if err != nil {
 			return err
 		}
-		deletionTarget = current.Email
 		if err := ensureLastEnabledAdministratorRemains(ctx, current, false); err != nil {
 			return err
 		}
@@ -224,10 +221,10 @@ func Destroy(r *web.Request) *web.Response {
 		if err := model.Delete(ctx, &current); err != nil {
 			return fmt.Errorf("delete user: %w", err)
 		}
-		return actions.AuditAuthentication(ctx, actor.Email, current.Email, "user.deleted", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), auditTarget, "user.deleted", "success")
 	})
 	if errors.Is(err, errLastEnabledAdministrator) {
-		if auditErr := actions.AuditAuthentication(r, actor.Email, deletionTarget, "user.deleted", "rejected_last_administrator"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), auditTarget, "user.deleted", "rejected_last_administrator"); auditErr != nil {
 			return web.Fail(fmt.Errorf("record rejected user deletion: %w", auditErr))
 		}
 		return web.Invalid("general", "The last enabled administrator cannot be deleted.")

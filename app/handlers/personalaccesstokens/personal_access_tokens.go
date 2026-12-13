@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"time"
 
@@ -113,14 +112,14 @@ func Store(r *web.Request) *web.Response {
 	confirmedAt, _ := r.Session().Value[int64]("opaque_confirmed_at")
 	confirmedGeneration, _ := r.Session().Value[int64]("opaque_confirmed_generation")
 	if err := auth.Authorize(r, models.CreatePersonalAccessToken(confirmedUser, confirmedAt, confirmedGeneration)); err != nil {
-		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(user.ID), fmt.Sprint(user.ID), "pat.created", "rejected"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), models.AuditUser(user.ID), "pat.created", "rejected"); auditErr != nil {
 			return web.Fail(auditErr)
 		}
 		return web.Fail(err)
 	}
 	input, err := r.Validate[StoreInput]()
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(user.ID), fmt.Sprint(user.ID), "pat.created", "rejected"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), models.AuditUser(user.ID), "pat.created", "rejected"); auditErr != nil {
 			return web.Fail(auditErr)
 		}
 		return web.Fail(err)
@@ -160,7 +159,7 @@ func Store(r *web.Request) *web.Response {
 		if err := model.Create(ctx, &token); err != nil {
 			return err
 		}
-		return actions.AuditAuthentication(ctx, fmt.Sprint(user.ID), token.ID, "pat.created", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(user.ID), token.ID, "pat.created", "success")
 	})
 	if err != nil {
 		return web.Fail(err)
@@ -208,11 +207,11 @@ func Destroy(r *web.Request) *web.Response {
 		if changed != 1 {
 			return lifecycleConflict("revoked")
 		}
-		return actions.AuditAuthentication(ctx, fmt.Sprint(user.ID), token.ID, "pat.revoked", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(user.ID), token.ID, "pat.revoked", "success")
 	})
 	if err != nil {
 		if errors.Is(err, lifecycleConflict("revoked")) {
-			if auditErr := actions.AuditAuthentication(r, fmt.Sprint(user.ID), token.ID, "pat.revoked", "rejected"); auditErr != nil {
+			if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), token.ID, "pat.revoked", "rejected"); auditErr != nil {
 				return web.Fail(auditErr)
 			}
 		}
@@ -245,10 +244,10 @@ func Pause(r *web.Request) *web.Response {
 		if changed != 1 {
 			return lifecycleConflict("paused")
 		}
-		return actions.AuditAuthentication(ctx, fmt.Sprint(user.ID), token.ID, "pat.paused", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(user.ID), token.ID, "pat.paused", "success")
 	})
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(user.ID), token.ID, "pat.paused", "rejected"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), token.ID, "pat.paused", "rejected"); auditErr != nil {
 			return web.Fail(auditErr)
 		}
 		return web.Fail(err)
@@ -272,7 +271,7 @@ func lifecycleResponse(r *web.Request, id string) *web.Response {
 }
 
 func auditRejectedLifecycle(ctx context.Context, actor *models.User, target, event string) error {
-	return actions.AuditAuthentication(ctx, fmt.Sprint(actor.ID), target, event, "rejected")
+	return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), target, event, "rejected")
 }
 
 func Resume(r *web.Request) *web.Response {
@@ -291,7 +290,7 @@ func Resume(r *web.Request) *web.Response {
 	confirmedAt, _ := r.Session().Value[int64]("opaque_confirmed_at")
 	confirmedGeneration, _ := r.Session().Value[int64]("opaque_confirmed_generation")
 	if err := auth.Authorize(r, models.CreatePersonalAccessToken(confirmedUser, confirmedAt, confirmedGeneration)); err != nil {
-		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(user.ID), token.ID, "pat.resumed", "rejected"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), token.ID, "pat.resumed", "rejected"); auditErr != nil {
 			return web.Fail(auditErr)
 		}
 		return web.Fail(err)
@@ -323,10 +322,10 @@ func Resume(r *web.Request) *web.Response {
 		if changed != 1 {
 			return lifecycleConflict("resumed")
 		}
-		return actions.AuditAuthentication(ctx, fmt.Sprint(user.ID), token.ID, "pat.resumed", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(user.ID), token.ID, "pat.resumed", "success")
 	})
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(user.ID), token.ID, "pat.resumed", "rejected"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(user.ID), token.ID, "pat.resumed", "rejected"); auditErr != nil {
 			return web.Fail(auditErr)
 		}
 		return web.Fail(err)

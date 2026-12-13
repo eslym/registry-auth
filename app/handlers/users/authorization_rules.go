@@ -56,7 +56,7 @@ func UpdateAuthorizationRules(r *web.Request) *web.Response {
 	}
 	input, err := r.Validate[UpdateAuthorizationRulesInput]()
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(actor.ID), fmt.Sprint(user.ID), "authorization_rules.updated", "rejected"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), models.AuditUser(user.ID), "authorization_rules.updated", "rejected"); auditErr != nil {
 			return web.Fail(auditErr)
 		}
 		return web.Fail(err)
@@ -83,10 +83,10 @@ func UpdateAuthorizationRules(r *web.Request) *web.Response {
 				return fmt.Errorf("save authorization rule: %w", err)
 			}
 		}
-		return actions.AuditAuthentication(ctx, fmt.Sprint(actor.ID), fmt.Sprint(user.ID), "authorization_rules.updated", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), models.AuditUser(user.ID), "authorization_rules.updated", "success")
 	})
 	if err != nil {
-		if auditErr := actions.AuditAuthentication(r, fmt.Sprint(actor.ID), fmt.Sprint(user.ID), "authorization_rules.updated", "rejected"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), models.AuditUser(user.ID), "authorization_rules.updated", "rejected"); auditErr != nil {
 			return web.Fail(fmt.Errorf("%w; record rejected policy audit: %v", err, auditErr))
 		}
 		return web.Fail(err)

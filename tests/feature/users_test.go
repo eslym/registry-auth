@@ -47,9 +47,16 @@ func TestAdministratorsProvisionUsersAndOrdinaryUsersCannotManageAccounts(t *tes
 		"name": "New User", "email": "new@example.test", "administrator": false, "disabled": false,
 	})
 	client.AssertDatabaseCount("enrollment_invitations", 1)
-	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": admin.Email, "target": "new@example.test", "event": "user.created", "outcome": "success",
-	})
+	created, err := model.Query[models.User]().WhereEq("email", "new@example.test").First(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"user.created", "invitation.issued"} {
+		client.AssertDatabaseHas("security_audit_events", db.Values{
+			"actor": "user:" + strconv.FormatInt(admin.ID, 10), "target": "user:" + strconv.FormatInt(created.ID, 10),
+			"event": event, "outcome": "success",
+		})
+	}
 }
 
 func TestConcurrentAdministrationCannotRemoveEveryEnabledAdministrator(t *testing.T) {
@@ -155,7 +162,7 @@ func TestEnrollmentInvitationsAreOneTimeAndRotateUnusedLinks(t *testing.T) {
 	second := map[string]string{"invitation": issue(), "value": registrationRequest}
 	client.AssertDatabaseCount("security_audit_events", 2)
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": admin.Email, "target": user.Email, "event": "invitation.issued", "outcome": "success",
+		"actor": models.AuditUser(admin.ID), "target": models.AuditUser(user.ID), "event": "invitation.issued", "outcome": "success",
 	})
 	client.PostJSON("/enroll/begin", first).AssertUnprocessable().AssertInvalid("invitation")
 	client.PostJSON("/enroll/begin", second).AssertOK()
@@ -172,7 +179,7 @@ func TestDisabledUsersCannotReceiveEnrollmentInvitations(t *testing.T) {
 
 	client.AssertDatabaseCount("enrollment_invitations", 0)
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": admin.Email, "target": user.Email, "event": "invitation.issued", "outcome": "rejected_disabled_account",
+		"actor": models.AuditUser(admin.ID), "target": models.AuditUser(user.ID), "event": "invitation.issued", "outcome": "rejected_disabled_account",
 	})
 }
 
@@ -190,11 +197,11 @@ func TestUserAdministrationProtectsLastEnabledAdministrator(t *testing.T) {
 		AssertRedirectBack()
 	client.AssertModelExists(&admin)
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": admin.Email, "target": "user:" + strconv.FormatInt(admin.ID, 10) + " (" + admin.Email + ")",
+		"actor": models.AuditUser(admin.ID), "target": models.AuditUser(admin.ID),
 		"event": "user.disabled", "outcome": "rejected_last_administrator",
 	})
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": admin.Email, "target": admin.Email, "event": "user.deleted", "outcome": "rejected_last_administrator",
+		"actor": models.AuditUser(admin.ID), "target": models.AuditUser(admin.ID), "event": "user.deleted", "outcome": "rejected_last_administrator",
 	})
 }
 
@@ -210,7 +217,13 @@ func TestUserEmailChangesKeepAuditTargetIdentifiable(t *testing.T) {
 
 	client.AssertDatabaseHas("users", db.Values{"id": user.ID, "email": newEmail})
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": admin.Email, "target": "user:" + strconv.FormatInt(user.ID, 10) + " (" + newEmail + ")",
+		"actor": models.AuditUser(admin.ID), "target": models.AuditUser(user.ID),
 		"event": "user.updated", "outcome": "success",
+	})
+
+	client.ActingAs(&admin).Delete("/admin/users/" + strconv.FormatInt(user.ID, 10)).AssertRedirect("/admin/users")
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor": models.AuditUser(admin.ID), "target": models.AuditUser(user.ID),
+		"event": "user.deleted", "outcome": "success",
 	})
 }

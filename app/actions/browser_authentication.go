@@ -75,7 +75,7 @@ func BootstrapAdministrator(ctx context.Context, origin, name, email string, lif
 		if err != nil {
 			return err
 		}
-		return AuditAuthentication(ctx, "local-operator", user.Email, "bootstrap", "success")
+		return AuditAuthentication(ctx, "local-operator", models.AuditUser(user.ID), "bootstrap", "success")
 	})
 	if err != nil {
 		if auditErr := AuditAuthentication(ctx, "local-operator", strings.ToLower(email), "bootstrap", "rejected"); auditErr != nil {

@@ -19,10 +19,11 @@ var (
 )
 
 func IssueRecoveryInvitation(ctx context.Context, actor, target *models.User, lifetime time.Duration) (string, error) {
-	return issueRecoveryInvitation(ctx, actor, target, lifetime, false)
+	return issueRecoveryInvitation(ctx, models.AuditUser(actor.ID), target, lifetime, false)
 }
 
-func issueRecoveryInvitation(ctx context.Context, actor, target *models.User, lifetime time.Duration, localRecovery bool) (string, error) {
+func issueRecoveryInvitation(ctx context.Context, actor string, target *models.User, lifetime time.Duration, localRecovery bool) (string, error) {
+	auditTarget := models.AuditUser(target.ID)
 	var invitation string
 	err := db.TransactionWithAttempts(ctx, 3, func(ctx context.Context) error {
 		current, err := model.Find[models.User](ctx, target.ID)
@@ -78,11 +79,11 @@ func issueRecoveryInvitation(ctx context.Context, actor, target *models.User, li
 		if err != nil {
 			return err
 		}
-		if err := AuditAuthentication(ctx, actor.Email, current.Email, "account.recovery.invitation_issued", "success"); err != nil {
+		if err := AuditAuthentication(ctx, actor, auditTarget, "account.recovery.invitation_issued", "success"); err != nil {
 			return err
 		}
 		if localRecovery {
-			return AuditAuthentication(ctx, actor.Email, current.Email, "account.recovery.local", "success")
+			return AuditAuthentication(ctx, actor, auditTarget, "account.recovery.local", "success")
 		}
 		return nil
 	})
@@ -91,7 +92,7 @@ func issueRecoveryInvitation(ctx context.Context, actor, target *models.User, li
 		if errors.Is(err, ErrRecoveryNotEligible) {
 			outcome = "rejected_ineligible"
 		}
-		if auditErr := AuditAuthentication(ctx, actor.Email, target.Email, "account.recovery.invitation_issued", outcome); auditErr != nil {
+		if auditErr := AuditAuthentication(ctx, actor, auditTarget, "account.recovery.invitation_issued", outcome); auditErr != nil {
 			return "", fmt.Errorf("record rejected recovery invitation: %w", auditErr)
 		}
 		return "", err
@@ -111,8 +112,7 @@ func RecoverAdministrator(ctx context.Context, email, origin string, lifetime ti
 		}
 		return "", err
 	}
-	localOperator := &models.User{Email: "local-operator"}
-	invitation, err := issueRecoveryInvitation(ctx, localOperator, &user, lifetime, true)
+	invitation, err := issueRecoveryInvitation(ctx, "local-operator", &user, lifetime, true)
 	if err != nil {
 		return "", err
 	}

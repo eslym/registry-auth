@@ -59,9 +59,9 @@ func Update(r *web.Request) *web.Response {
 		return web.Abort(503)
 	}
 	if form.Action == "gc" {
-		err = registry.GarbageCollect(r, user.Email)
+		err = registry.GarbageCollect(r, models.AuditUser(user.ID))
 	} else {
-		err = registry.SetMaintenance(r, form.Action == "block", user.Email)
+		err = registry.SetMaintenance(r, form.Action == "block", models.AuditUser(user.ID))
 	}
 	if err != nil {
 		return web.Fail(err)

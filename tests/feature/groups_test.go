@@ -99,7 +99,7 @@ func TestAdministratorsCanCreateGroupsOrderMembershipsAndPreviewEffectiveAccess(
 		AssertOK().
 		AssertInertia("Groups/Index")
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": fmt.Sprint(admin.ID), "target": fmt.Sprint(user.ID),
+		"actor": fmt.Sprintf("user:%d", admin.ID), "target": fmt.Sprintf("user:%d", user.ID),
 		"event": "group_memberships.updated", "outcome": "success",
 	})
 }
@@ -132,12 +132,12 @@ func TestNonAdministratorsCannotUseGroupOrMembershipEndpoints(t *testing.T) {
 	client.AssertDatabaseCount("groups", 1)
 	client.AssertDatabaseCount("group_memberships", 0)
 	for _, audit := range []db.Values{
-		{"actor": fmt.Sprint(ordinary.ID), "target": "groups", "event": "groups.created", "outcome": "rejected"},
-		{"actor": fmt.Sprint(ordinary.ID), "target": fmt.Sprint(group.ID), "event": "groups.updated", "outcome": "rejected"},
-		{"actor": fmt.Sprint(ordinary.ID), "target": "unknown", "event": "groups.updated", "outcome": "rejected"},
-		{"actor": fmt.Sprint(ordinary.ID), "target": fmt.Sprint(group.ID), "event": "groups.deleted", "outcome": "rejected"},
-		{"actor": fmt.Sprint(ordinary.ID), "target": fmt.Sprint(group.ID), "event": "group_authorization_rules.updated", "outcome": "rejected"},
-		{"actor": fmt.Sprint(ordinary.ID), "target": fmt.Sprint(ordinary.ID), "event": "group_memberships.updated", "outcome": "rejected"},
+		{"actor": fmt.Sprintf("user:%d", ordinary.ID), "target": "groups", "event": "groups.created", "outcome": "rejected"},
+		{"actor": fmt.Sprintf("user:%d", ordinary.ID), "target": fmt.Sprintf("group:%d", group.ID), "event": "groups.updated", "outcome": "rejected"},
+		{"actor": fmt.Sprintf("user:%d", ordinary.ID), "target": "unknown", "event": "groups.updated", "outcome": "rejected"},
+		{"actor": fmt.Sprintf("user:%d", ordinary.ID), "target": fmt.Sprintf("group:%d", group.ID), "event": "groups.deleted", "outcome": "rejected"},
+		{"actor": fmt.Sprintf("user:%d", ordinary.ID), "target": fmt.Sprintf("group:%d", group.ID), "event": "group_authorization_rules.updated", "outcome": "rejected"},
+		{"actor": fmt.Sprintf("user:%d", ordinary.ID), "target": fmt.Sprintf("user:%d", ordinary.ID), "event": "group_memberships.updated", "outcome": "rejected"},
 	} {
 		client.AssertDatabaseHas("security_audit_events", audit)
 	}
@@ -187,7 +187,7 @@ func TestGroupRuleReplacementRejectsInvalidRulesWithoutChangingActivePolicy(t *t
 		t.Fatalf("invalid replacement changed policy: %+v", rules)
 	}
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": fmt.Sprint(admin.ID), "target": fmt.Sprint(group.ID),
+		"actor": fmt.Sprintf("user:%d", admin.ID), "target": fmt.Sprintf("group:%d", group.ID),
 		"event": "group_authorization_rules.updated", "outcome": "rejected",
 	})
 }
@@ -279,6 +279,6 @@ func TestAdministratorsCanRenameAndDeleteGroupsWithDependentState(t *testing.T) 
 	client.AssertDatabaseCount("group_memberships", 0)
 	client.AssertDatabaseCount("group_authorization_rules", 0)
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": fmt.Sprint(admin.ID), "target": fmt.Sprint(group.ID), "event": "groups.deleted", "outcome": "success",
+		"actor": fmt.Sprintf("user:%d", admin.ID), "target": fmt.Sprintf("group:%d", group.ID), "event": "groups.deleted", "outcome": "success",
 	})
 }

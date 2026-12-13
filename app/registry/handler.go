@@ -464,15 +464,16 @@ func (h *Handler) admitMutation(ctx context.Context) (func(), error) {
 	return h.releaseWriter, nil
 }
 
-func (h *Handler) DeleteTag(ctx context.Context, userID int64, actor, repositoryName, tag string) error {
-	return h.deleteRepositoryContent(ctx, userID, actor, repositoryName, tag, "", "repository.tag.deleted")
+func (h *Handler) DeleteTag(ctx context.Context, userID int64, repositoryName, tag string) error {
+	return h.deleteRepositoryContent(ctx, userID, repositoryName, tag, "", "repository.tag.deleted")
 }
 
-func (h *Handler) DeleteManifest(ctx context.Context, userID int64, actor, repositoryName, digestValue string) error {
-	return h.deleteRepositoryContent(ctx, userID, actor, repositoryName, "", digestValue, "repository.manifest.deleted")
+func (h *Handler) DeleteManifest(ctx context.Context, userID int64, repositoryName, digestValue string) error {
+	return h.deleteRepositoryContent(ctx, userID, repositoryName, "", digestValue, "repository.manifest.deleted")
 }
 
-func (h *Handler) deleteRepositoryContent(ctx context.Context, userID int64, actor, repositoryName, tag, digestValue, auditEvent string) (result error) {
+func (h *Handler) deleteRepositoryContent(ctx context.Context, userID int64, repositoryName, tag, digestValue, auditEvent string) (result error) {
+	actor := models.AuditUser(userID)
 	auditAttempted := false
 	defer func() {
 		if result == nil || auditAttempted {

@@ -28,6 +28,9 @@ func TestPATCreationRequiresRecentOPAQUEAuthentication(t *testing.T) {
 		"name": "automation", "mode": "inherit",
 	}).AssertForbidden()
 	client.AssertDatabaseCount("registry_personal_access_tokens", 0)
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor": fmt.Sprintf("user:%d", user.ID), "target": fmt.Sprintf("user:%d", user.ID), "event": "pat.created", "outcome": "rejected",
+	})
 }
 
 func TestPATCredentialConfirmationRequiresRealOPAQUEProof(t *testing.T) {
@@ -201,7 +204,7 @@ func TestOwnersCanIssueAndInspectExpiringPATsWithoutRedisplayingSecrets(t *testi
 		t.Fatal("PAT must persist only the one-way secret verifier")
 	}
 	client.AssertDatabaseHas("security_audit_events", db.Values{
-		"actor": fmt.Sprint(user.ID), "target": issued.Token.ID, "event": "pat.created", "outcome": "success",
+		"actor": fmt.Sprintf("user:%d", user.ID), "target": issued.Token.ID, "event": "pat.created", "outcome": "success",
 	})
 	inspection := browser.GetJSON("/profile/tokens/"+issued.Token.ID).AssertOK().
 		AssertJSONPath("name", "automation")

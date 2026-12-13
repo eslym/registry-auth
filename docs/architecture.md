@@ -36,6 +36,10 @@ short-lived opaque bearers, not account passwords or refresh tokens.
 
 Security audit events record actors, targets, times, and outcomes for sensitive
 account, policy, credential, maintenance, and content-management operations.
+Known users and groups are recorded as `user:<id>` and `group:<id>`. Audit
+history displays current emails and group names, falling back to the ID after
+deletion. It resolves older numeric references by event type and preserves
+historical email strings because an address can be reassigned.
 Audit and operational logs exclude passwords, reusable tokens, private
 invitation material, and OPAQUE authentication secrets.
 

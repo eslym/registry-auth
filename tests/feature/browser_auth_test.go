@@ -21,6 +21,18 @@ import (
 	"github.com/eslym/registry-auth/tests"
 )
 
+func TestRejectedPasswordChangeAuditsTheAccount(t *testing.T) {
+	client := tests.New(t)
+	user := client.Create(factories.User)
+	client.ActingAs(&user).PostJSON("/profile/password/finish", map[string]string{
+		"tx": "invalid", "value": "invalid", "registration_record": "invalid",
+	}).AssertUnprocessable().AssertInvalid("current_password")
+	client.AssertDatabaseHas("security_audit_events", db.Values{
+		"actor": "browser", "target": "user:" + strconv.FormatInt(user.ID, 10),
+		"event": "password.changed", "outcome": "rejected",
+	})
+}
+
 func TestBrowserAuthenticationResponsesAreNotStored(t *testing.T) {
 	client := tests.New(t)
 	client.Get("/enroll").AssertHeader("Cache-Control", "no-store").AssertHeader("Referrer-Policy", "no-referrer")

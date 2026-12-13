@@ -34,13 +34,12 @@ func Invite(r *web.Request) *web.Response {
 	}
 	service := services.From(r)
 	var token string
-	targetEmail := ""
+	auditTarget := models.AuditUser(target.ID)
 	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
 		current, err := model.Find[models.User](ctx, target.ID)
 		if err != nil {
 			return err
 		}
-		targetEmail = current.Email
 		if current.Disabled {
 			return errUserDisabled
 		}
@@ -57,16 +56,16 @@ func Invite(r *web.Request) *web.Response {
 		if err != nil {
 			return err
 		}
-		return actions.AuditAuthentication(ctx, actor.Email, current.Email, "invitation.issued", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), auditTarget, "invitation.issued", "success")
 	})
 	if errors.Is(err, errUserAlreadyEnrolled) {
-		if auditErr := actions.AuditAuthentication(r, actor.Email, targetEmail, "invitation.issued", "rejected_already_enrolled"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), auditTarget, "invitation.issued", "rejected_already_enrolled"); auditErr != nil {
 			return web.Fail(fmt.Errorf("record rejected enrollment invitation: %w", auditErr))
 		}
 		return web.Invalid("general", "This account has already enrolled.")
 	}
 	if errors.Is(err, errUserDisabled) {
-		if auditErr := actions.AuditAuthentication(r, actor.Email, targetEmail, "invitation.issued", "rejected_disabled_account"); auditErr != nil {
+		if auditErr := actions.AuditAuthentication(r, models.AuditUser(actor.ID), auditTarget, "invitation.issued", "rejected_disabled_account"); auditErr != nil {
 			return web.Fail(fmt.Errorf("record rejected enrollment invitation: %w", auditErr))
 		}
 		return web.Invalid("general", "Disabled accounts cannot receive enrollment invitations.")

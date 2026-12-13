@@ -43,6 +43,66 @@ func TestOnlyAdministratorsCanInspectSecretFreeSecurityAuditHistory(t *testing.T
 		AssertPropMissing("events.0.payload")
 }
 
+func TestAuditHistoryFollowsUserIDsAcrossEmailChangesAndDeletion(t *testing.T) {
+	client := tests.New(t)
+	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	target := client.Create(factories.User)
+	event := models.SecurityAuditEvent{
+		Actor: fmt.Sprintf("user:%d", admin.ID), Target: fmt.Sprintf("user:%d", target.ID),
+		Event: "user.updated", Outcome: "success", OccurredAt: 1_800_000_000,
+	}
+	if err := model.Create(client.Context(), &event); err != nil {
+		t.Fatal(err)
+	}
+	target.Email = "changed@example.test"
+	if err := model.Save(client.Context(), &target); err != nil {
+		t.Fatal(err)
+	}
+	client.ActingAs(&admin).Get("/admin/audit").AssertOK().
+		AssertProp("events.0.actor", admin.Email).
+		AssertProp("events.0.target", target.Email)
+
+	if err := model.Delete(client.Context(), &target); err != nil {
+		t.Fatal(err)
+	}
+	client.Create(factories.User, func(user *models.User) { user.Email = target.Email })
+	client.ActingAs(&admin).Get("/admin/audit").AssertOK().
+		AssertProp("events.0.target", fmt.Sprintf("User #%d", target.ID))
+}
+
+func TestAuditHistoryDistinguishesLegacyIDsFromResourceNames(t *testing.T) {
+	client := tests.New(t)
+	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })
+	group := models.Group{Name: "Developers"}
+	if err := model.Create(client.Context(), &group); err != nil {
+		t.Fatal(err)
+	}
+	actor := fmt.Sprint(admin.ID)
+	tag := "user:" + actor
+	for _, event := range []models.SecurityAuditEvent{
+		{Actor: "local-operator", Target: tag, Event: "account.recovery.local", Outcome: "rejected"},
+		{Actor: actor, Target: tag + " (former@example.test)", Event: "user.updated"},
+		{Actor: actor, Target: fmt.Sprint(group.ID), Event: "groups.updated"},
+		{Actor: actor, Target: actor, Event: "group_memberships.updated"},
+		{Actor: "previous@example.test", Target: tag, Event: "repository.tag.deleted"},
+		{Actor: actor, Target: fmt.Sprintf("group:%d", group.ID), Event: "group_authorization_rules.updated"},
+	} {
+		if err := model.Create(client.Context(), &event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client.ActingAs(&admin).Get("/admin/audit").AssertOK().
+		AssertProp("events.0.actor", admin.Email).
+		AssertProp("events.0.target", group.Name).
+		AssertProp("events.1.actor", "previous@example.test").
+		AssertProp("events.1.target", tag).
+		AssertProp("events.2.target", admin.Email).
+		AssertProp("events.3.target", group.Name).
+		AssertProp("events.4.target", admin.Email).
+		AssertProp("events.5.actor", "Local operator").
+		AssertProp("events.5.target", tag)
+}
+
 func TestAdministratorsCanPageThroughAuditHistory(t *testing.T) {
 	client := tests.New(t)
 	admin := client.Create(factories.User, func(user *models.User) { user.Administrator = true })

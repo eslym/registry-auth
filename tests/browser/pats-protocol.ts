@@ -205,7 +205,7 @@ async function checkPATLifecycle(scenario: 'restart' | 'unattended') {
     const rejectedChangeCount = beforeRejectedChange.events.filter(
         (event: { actor: string; target: string; event: string; outcome: string }) =>
             event.actor === 'browser' &&
-            event.target === beforeRejectedChange.userID &&
+            event.target === 'admin@example.test' &&
             event.event === 'password.changed' &&
             event.outcome === 'rejected',
     ).length;
@@ -220,7 +220,7 @@ async function checkPATLifecycle(scenario: 'restart' | 'unattended') {
         afterRejectedChange.events.filter(
             (event: { actor: string; target: string; event: string; outcome: string }) =>
                 event.actor === 'browser' &&
-                event.target === afterRejectedChange.userID &&
+                event.target === 'admin@example.test' &&
                 event.event === 'password.changed' &&
                 event.outcome === 'rejected',
         ).length,

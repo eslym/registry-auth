@@ -121,7 +121,7 @@ func Store(r *web.Request) *web.Response {
 		if err := model.Create(ctx, &group); err != nil {
 			return err
 		}
-		return actions.AuditAuthentication(ctx, fmt.Sprint(actor.ID), fmt.Sprint(group.ID), "groups.created", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), models.AuditGroup(group.ID), "groups.created", "success")
 	})
 	if err != nil {
 		return rejectAudit(r, actor, "groups", "groups.created", err)
@@ -132,7 +132,7 @@ func Store(r *web.Request) *web.Response {
 func Update(r *web.Request) *web.Response {
 	actor := models.CurrentUser(r)
 	if err := auth.Authorize(r, models.AdministerGroups()); err != nil {
-		return deniedMutation(r, actor, r.PathValue("group"), "groups.updated", err)
+		return deniedMutation(r, actor, auditTargetID(r.PathValue("group"), models.AuditGroup), "groups.updated", err)
 	}
 	group, err := model.FromRoute[models.Group](r, "group")
 	if err != nil {
@@ -140,17 +140,17 @@ func Update(r *web.Request) *web.Response {
 	}
 	input, err := r.Validate[GroupInput]()
 	if err != nil {
-		return rejectAudit(r, actor, fmt.Sprint(group.ID), "groups.updated", err)
+		return rejectAudit(r, actor, models.AuditGroup(group.ID), "groups.updated", err)
 	}
 	group.Name = input.Name
 	err = db.Transaction(r, func(ctx context.Context) error {
 		if err := model.Save(ctx, &group); err != nil {
 			return err
 		}
-		return actions.AuditAuthentication(ctx, fmt.Sprint(actor.ID), fmt.Sprint(group.ID), "groups.updated", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), models.AuditGroup(group.ID), "groups.updated", "success")
 	})
 	if err != nil {
-		return rejectAudit(r, actor, fmt.Sprint(group.ID), "groups.updated", err)
+		return rejectAudit(r, actor, models.AuditGroup(group.ID), "groups.updated", err)
 	}
 	return web.Redirect("/admin/groups")
 }
@@ -158,7 +158,7 @@ func Update(r *web.Request) *web.Response {
 func Destroy(r *web.Request) *web.Response {
 	actor := models.CurrentUser(r)
 	if err := auth.Authorize(r, models.AdministerGroups()); err != nil {
-		return deniedMutation(r, actor, r.PathValue("group"), "groups.deleted", err)
+		return deniedMutation(r, actor, auditTargetID(r.PathValue("group"), models.AuditGroup), "groups.deleted", err)
 	}
 	group, err := model.FromRoute[models.Group](r, "group")
 	if err != nil {
@@ -168,10 +168,10 @@ func Destroy(r *web.Request) *web.Response {
 		if err := model.Delete(ctx, &group); err != nil {
 			return err
 		}
-		return actions.AuditAuthentication(ctx, fmt.Sprint(actor.ID), fmt.Sprint(group.ID), "groups.deleted", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), models.AuditGroup(group.ID), "groups.deleted", "success")
 	})
 	if err != nil {
-		return rejectAudit(r, actor, fmt.Sprint(group.ID), "groups.deleted", err)
+		return rejectAudit(r, actor, models.AuditGroup(group.ID), "groups.deleted", err)
 	}
 	return web.Redirect("/admin/groups")
 }
@@ -179,7 +179,7 @@ func Destroy(r *web.Request) *web.Response {
 func UpdateAuthorizationRules(r *web.Request) *web.Response {
 	actor := models.CurrentUser(r)
 	if err := auth.Authorize(r, models.AdministerGroups()); err != nil {
-		return deniedMutation(r, actor, r.PathValue("group"), "group_authorization_rules.updated", err)
+		return deniedMutation(r, actor, auditTargetID(r.PathValue("group"), models.AuditGroup), "group_authorization_rules.updated", err)
 	}
 	group, err := model.FromRoute[models.Group](r, "group")
 	if err != nil {
@@ -187,7 +187,7 @@ func UpdateAuthorizationRules(r *web.Request) *web.Response {
 	}
 	input, err := r.Validate[GroupRulesInput]()
 	if err != nil {
-		return rejectAudit(r, actor, fmt.Sprint(group.ID), "group_authorization_rules.updated", err)
+		return rejectAudit(r, actor, models.AuditGroup(group.ID), "group_authorization_rules.updated", err)
 	}
 	err = db.Transaction(r, func(ctx context.Context) error {
 		existing, err := model.Query[models.GroupAuthorizationRule]().WhereEq("group_id", group.ID).Get(ctx)
@@ -209,10 +209,10 @@ func UpdateAuthorizationRules(r *web.Request) *web.Response {
 				return err
 			}
 		}
-		return actions.AuditAuthentication(ctx, fmt.Sprint(actor.ID), fmt.Sprint(group.ID), "group_authorization_rules.updated", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), models.AuditGroup(group.ID), "group_authorization_rules.updated", "success")
 	})
 	if err != nil {
-		return rejectAudit(r, actor, fmt.Sprint(group.ID), "group_authorization_rules.updated", err)
+		return rejectAudit(r, actor, models.AuditGroup(group.ID), "group_authorization_rules.updated", err)
 	}
 	return web.Redirect("/admin/groups")
 }
@@ -275,7 +275,7 @@ func (f *GroupPreviewInput) Rules() validation.Rules {
 func UpdateUserMemberships(r *web.Request) *web.Response {
 	actor := models.CurrentUser(r)
 	if err := auth.Authorize(r, models.AdministerGroups()); err != nil {
-		return deniedMutation(r, actor, r.PathValue("user"), "group_memberships.updated", err)
+		return deniedMutation(r, actor, auditTargetID(r.PathValue("user"), models.AuditUser), "group_memberships.updated", err)
 	}
 	user, err := model.FromRoute[models.User](r, "user")
 	if err != nil {
@@ -283,7 +283,7 @@ func UpdateUserMemberships(r *web.Request) *web.Response {
 	}
 	input, err := r.Validate[MembershipInput]()
 	if err != nil {
-		return rejectAudit(r, actor, fmt.Sprint(user.ID), "group_memberships.updated", err)
+		return rejectAudit(r, actor, models.AuditUser(user.ID), "group_memberships.updated", err)
 	}
 	err = db.Transaction(r, func(ctx context.Context) error {
 		existing, err := model.Query[models.GroupMembership]().WhereEq("user_id", user.ID).Get(ctx)
@@ -301,16 +301,16 @@ func UpdateUserMemberships(r *web.Request) *web.Response {
 				return err
 			}
 		}
-		return actions.AuditAuthentication(ctx, fmt.Sprint(actor.ID), fmt.Sprint(user.ID), "group_memberships.updated", "success")
+		return actions.AuditAuthentication(ctx, models.AuditUser(actor.ID), models.AuditUser(user.ID), "group_memberships.updated", "success")
 	})
 	if err != nil {
-		return rejectAudit(r, actor, fmt.Sprint(user.ID), "group_memberships.updated", err)
+		return rejectAudit(r, actor, models.AuditUser(user.ID), "group_memberships.updated", err)
 	}
 	return web.Redirect("/admin/groups")
 }
 
 func rejectAudit(r *web.Request, actor *models.User, target, event string, cause error) *web.Response {
-	if err := actions.AuditAuthentication(r, fmt.Sprint(actor.ID), target, event, "rejected"); err != nil {
+	if err := actions.AuditAuthentication(r, models.AuditUser(actor.ID), target, event, "rejected"); err != nil {
 		return web.Fail(fmt.Errorf("%w; record rejected audit: %v", cause, err))
 	}
 	return web.Fail(cause)
@@ -321,12 +321,9 @@ func deniedMutation(r *web.Request, actor *models.User, target, event string, ca
 	if !errors.As(cause, &denial) {
 		return web.Fail(cause)
 	}
-	if target != "groups" {
-		target = auditTargetID(target)
-	}
 	actorID := "anonymous"
 	if actor != nil {
-		actorID = fmt.Sprint(actor.ID)
+		actorID = models.AuditUser(actor.ID)
 	}
 	if err := actions.AuditAuthentication(r, actorID, target, event, "rejected"); err != nil {
 		return web.Fail(fmt.Errorf("%w; record rejected audit: %v", cause, err))
@@ -334,10 +331,10 @@ func deniedMutation(r *web.Request, actor *models.User, target, event string, ca
 	return web.Fail(cause)
 }
 
-func auditTargetID(value string) string {
+func auditTargetID(value string, format func(int64) string) string {
 	id, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || id <= 0 {
 		return "unknown"
 	}
-	return strconv.FormatInt(id, 10)
+	return format(id)
 }

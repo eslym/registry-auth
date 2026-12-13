@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"fmt"
 	"strconv"
 
 	"go.laravel.com/auth"
@@ -50,7 +49,7 @@ func ConfirmCredential(r *web.Request) *web.Response {
 	if err != nil || user.ID != models.CurrentUser(r).ID {
 		return web.Invalid("value", "Unable to confirm your password.")
 	}
-	if err := actions.AuditAuthentication(r, fmt.Sprint(user.ID), fmt.Sprint(user.ID), "credential.confirmed", "success"); err != nil {
+	if err := actions.AuditAuthentication(r, models.AuditUser(user.ID), models.AuditUser(user.ID), "credential.confirmed", "success"); err != nil {
 		return web.Fail(err)
 	}
 	r.Session().Put("opaque_confirmed_user", user.ID)
