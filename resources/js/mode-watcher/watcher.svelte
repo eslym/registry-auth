@@ -10,13 +10,13 @@
 	const light_dark = new Set(['light', 'dark']);
 
 	let system: 'light' | 'dark' | undefined = $state(undefined);
-	let user = new PersistedState<'light' | 'dark' | null>(user_theme_key, null, {
+	let user = new PersistedState<'light' | 'dark' | 'auto'>(user_theme_key, 'auto', {
 		serializer: {
 			serialize: (value) => (light_dark.has(value!) ? value! : 'auto'),
-			deserialize: (value) => (light_dark.has(value) ? (value as 'light' | 'dark') : null)
+			deserialize: (value) => (light_dark.has(value) ? (value as 'light' | 'dark') : 'auto')
 		}
 	});
-	let current = $derived(user.current ?? system ?? 'light');
+	let current = $derived(user.current === 'auto' ? (system ?? 'light') : user.current);
 
 	export const mode = {
 		get current() {

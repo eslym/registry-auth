@@ -6,7 +6,7 @@ include_file = ["go.mod", "go.sum", ".env"]
 exclude_dir = ["bootstrap/ssr", "node_modules", "public", "resources", "storage"]
 delay = 300
 send_interrupt = true
-kill_delay = "20s"
+kill_delay = "5s"
 
 [log]
 main_only = true
