@@ -22,7 +22,7 @@ try {
     await page.getByLabel('Email').fill('admin@example.test');
     await page.getByLabel('Password').fill('correct horse registry staple');
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await page.waitForURL('**/dashboard');
+    await page.waitForURL('**/');
 
     await page.goto(`${origin}/admin/maintenance`);
     const failedTransition = page.waitForResponse(

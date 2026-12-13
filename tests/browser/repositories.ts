@@ -26,7 +26,7 @@ try {
     await page.getByLabel('Email').fill('repository-browser@example.test');
     await page.getByLabel('Password').fill('repository browser password');
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await page.waitForURL('**/dashboard');
+    await page.waitForURL('**/');
     const response = await page.goto(`${process.env.TEST_ORIGIN}/repositories`);
     if (response?.status() !== 200) {
         throw new Error(

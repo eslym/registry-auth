@@ -72,13 +72,13 @@ try {
     const initialInvitation = process.env.TEST_INVITATION!;
     await enroll(initialInvitation, 'first administrator password');
     await signIn('first administrator password');
-    const dashboard = await browser.get('/dashboard');
+    const dashboard = await browser.get('/');
     assert.equal(dashboard.status(), 200, 'the initial administrator session is active');
     console.log('OLD_SESSION_READY');
 
     const recoveryURL = await readLine();
     const recoveryInvitation = new URL(recoveryURL).hash.slice(1);
-    const staleSession = await browser.get('/dashboard');
+    const staleSession = await browser.get('/');
     assert.equal(staleSession.url().endsWith('/login'), true, 'local recovery revokes the old web session');
 
     await enroll(recoveryURL, 'recovered administrator password');
@@ -104,11 +104,7 @@ try {
     });
     assert.equal(replay.status(), 422, 'a consumed recovery invitation cannot be replayed');
     await signIn('recovered administrator password');
-    assert.equal(
-        (await browser.get('/dashboard')).status(),
-        200,
-        'fresh recovery credential establishes a new session',
-    );
+    assert.equal((await browser.get('/')).status(), 200, 'fresh recovery credential establishes a new session');
     console.log('PASS local administrator break-glass recovery, old-session revocation, and fresh OPAQUE enrollment');
 } finally {
     commands.close();

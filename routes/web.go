@@ -18,12 +18,10 @@ import (
 	"github.com/eslym/registry-auth/app/handlers/personalaccesstokens"
 	"github.com/eslym/registry-auth/app/handlers/repositories"
 	"github.com/eslym/registry-auth/app/handlers/users"
-	"github.com/eslym/registry-auth/app/handlers/welcome"
 	appmiddleware "github.com/eslym/registry-auth/app/middleware"
 )
 
 func Web(route *routing.Router, cfg *config.Config) {
-	route.Get("/", welcome.Show)
 	route.Get("/login", authhandlers.ShowLogin).Name("login").Middleware(appmiddleware.BrowserAuthHeaders{}, auth.RedirectIfAuthenticated{})
 	route.Get("/enroll", authhandlers.ShowEnrollment).Middleware(appmiddleware.BrowserAuthHeaders{})
 	route.Middleware(appmiddleware.BrowserAuthHeaders{}, middleware.ThrottlePerMinute(60).WithBucket("browser-auth")).Group(func(route *routing.Router) {
@@ -33,7 +31,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Post("/login/finish", authhandlers.FinishLogin).Limits(web.Limits{Body: 4096})
 	})
 	route.Middleware(appmiddleware.BrowserAuthHeaders{}, auth.Authenticate{}).Group(func(route *routing.Router) {
-		route.Get("/dashboard", dashboard.Show).Name("dashboard")
+		route.Get("/", dashboard.Show).Name("dashboard")
 		route.Get("/repositories", repositories.Index)
 		route.Post("/repository-tags/delete", repositories.DeleteTag)
 		route.Post("/repository-manifests/delete", repositories.DeleteManifest)

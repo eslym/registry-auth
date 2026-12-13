@@ -22,13 +22,13 @@
 <div class={['min-h-screen bg-slate-50 text-slate-900 transition-colors', { dark }]}>
     <header class="border-b border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
         <div class="mx-auto flex max-w-5xl items-center justify-between px-6 py-4">
-            <Link href="/dashboard" class="flex items-center gap-3 text-lg font-semibold tracking-tight">
+            <Link href="/" class="flex items-center gap-3 text-lg font-semibold tracking-tight">
                 <img src="/favicon.ico" alt="" class="h-8 w-8" />
                 <span>Registry</span>
             </Link>
             {#if page.props.auth?.user}
                 <nav aria-label="Main navigation" class="flex items-center gap-3 text-sm">
-                    <Link href="/dashboard" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Home</Link>
+                    <Link href="/" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Home</Link>
                     <Link href="/repositories" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Repositories</Link>
                     <Link href="/profile/tokens" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Personal access tokens</Link>
                     <Link href="/profile/password" class="rounded-md px-3 py-2 hover:bg-slate-100 dark:hover:bg-slate-800">Change password</Link>

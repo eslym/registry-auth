@@ -22,7 +22,7 @@ try {
     await page.getByLabel('Email').fill('admin@example.test');
     await page.getByLabel('Password').fill(password);
     await page.getByRole('button', { name: 'Sign in' }).click();
-    await page.waitForURL('**/dashboard');
+    await page.waitForURL('**/');
     await page.getByRole('link', { name: 'Personal access tokens', exact: true }).click();
     await page.getByRole('heading', { name: 'Personal access tokens', exact: true }).waitFor();
     const creationPanel = page.getByRole('region', { name: 'Create a token', exact: true });
@@ -110,7 +110,7 @@ try {
     await secretField.waitFor();
     const secondSecret = await secretField.inputValue();
     await page.getByRole('link', { name: 'Home', exact: true }).click();
-    await page.waitForURL('**/dashboard');
+    await page.waitForURL('**/');
     await page.goBack();
     await page.getByRole('heading', { name: 'Personal access tokens', exact: true }).waitFor();
     assert.ok(!(await page.content()).includes(secondSecret), 'browser history cannot recover an issuance secret');
@@ -147,7 +147,7 @@ try {
     await ownerPage.getByLabel('Email').fill('owner@example.test');
     await ownerPage.getByLabel('Password').fill(password);
     await ownerPage.getByRole('button', { name: 'Sign in' }).click();
-    await ownerPage.waitForURL('**/dashboard');
+    await ownerPage.waitForURL('**/');
     await ownerPage.getByRole('link', { name: 'Personal access tokens', exact: true }).click();
     assert.equal(await ownerPage.getByRole('button', { name: 'Inspect browser automation', exact: true }).count(), 0);
     const crossOwner = await ownerPage.request.get(`${origin}/profile/tokens/${id}`, {

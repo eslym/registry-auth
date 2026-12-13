@@ -91,7 +91,7 @@ async function enrollAndLogin() {
     assert.equal(loggedIn.status(), 200, await loggedIn.text());
 }
 async function checkSessionExpiry() {
-    const dashboard = () => browser.get('/dashboard', { maxRedirects: 0 });
+    const dashboard = () => browser.get('/', { maxRedirects: 0 });
     assert.equal((await dashboard()).status(), 200, 'authenticated dashboard');
     await checkpoint('BEFORE_IDLE_DEADLINE');
     assert.equal((await dashboard()).status(), 200, 'session remains active just before expiry');
@@ -281,16 +281,8 @@ async function checkPATLifecycle(scenario: 'restart' | 'unattended') {
     });
     assert.equal(savedChange.status(), 200, await savedChange.text());
     await checkpoint('PASSWORD_CHANGED');
-    assert.equal(
-        (await browser.get('/dashboard', { maxRedirects: 0 })).status(),
-        200,
-        'the current web session remains active',
-    );
-    assert.equal(
-        (await otherSession.get('/dashboard', { maxRedirects: 0 })).status(),
-        302,
-        'other web sessions are revoked',
-    );
+    assert.equal((await browser.get('/', { maxRedirects: 0 })).status(), 200, 'the current web session remains active');
+    assert.equal((await otherSession.get('/', { maxRedirects: 0 })).status(), 302, 'other web sessions are revoked');
     const retainedPAT = await browser.get('/api/token?service=registry', { headers: authHeaders });
     assert.equal(retainedPAT.status(), 200, 'routine password change preserves active PATs');
     if (scenario === 'restart') {

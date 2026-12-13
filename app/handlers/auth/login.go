@@ -48,7 +48,7 @@ func FinishLogin(r *web.Request) *web.Response {
 	r.Session().Put("opaque_auth_generation", user.AuthGeneration)
 	inertia.ClearHistory(r)
 	inertia.Flash(r, "notification", "Signed in successfully.")
-	return web.Redirect("/dashboard")
+	return web.Redirect("/")
 }
 
 func Logout(r *web.Request) *web.Response {

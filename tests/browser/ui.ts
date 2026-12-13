@@ -47,7 +47,7 @@ try {
         await page.getByLabel('Email').fill('admin@example.test');
         await page.getByLabel('Password').fill('correct horse registry staple');
         await page.getByRole('button', { name: 'Sign in' }).click();
-        await page.waitForURL('**/dashboard');
+        await page.waitForURL('**/');
         await page.getByRole('heading', { name: 'Welcome back, Administrator' }).waitFor();
     }
 
@@ -107,7 +107,7 @@ try {
         404,
         'administrator cannot discover repository content without pull permission',
     );
-    await page.goto(`${origin}/dashboard`);
+    await page.goto(`${origin}/`);
 
     await page.getByRole('link', { name: 'Anonymous access', exact: true }).click();
     await page.getByRole('heading', { name: 'Anonymous access policy' }).waitFor();
@@ -281,7 +281,7 @@ try {
     await ordinaryPage.getByLabel('Email').fill('ordinary@example.test');
     await ordinaryPage.getByLabel('Password').fill('ordinary user password');
     await ordinaryPage.getByRole('button', { name: 'Sign in' }).click();
-    await ordinaryPage.waitForURL('**/dashboard');
+    await ordinaryPage.waitForURL('**/');
     ordinaryPage.on('request', (request) => {
         if (!isOpaqueRequest(request.url())) return;
         try {
@@ -319,7 +319,7 @@ try {
     await ordinaryPage.locator('#confirmation').fill('ordinary user password changed');
     await ordinaryPage.getByRole('button', { name: 'Change password' }).click();
     await ordinaryPage.getByRole('status').filter({ hasText: 'Password changed.' }).waitFor();
-    await ordinaryPage.goto(`${origin}/dashboard`);
+    await ordinaryPage.goto(`${origin}/`);
     await ordinaryPage.getByRole('heading', { name: 'Welcome back, Ordinary User' }).waitFor();
     assert.equal(await ordinaryPage.getByRole('link', { name: 'Groups', exact: true }).count(), 0);
     assert.equal(await ordinaryPage.getByRole('link', { name: 'Security audit', exact: true }).count(), 0);
@@ -732,7 +732,7 @@ try {
         assert.equal(status, 403, `ordinary users cannot use direct ${label} requests`);
     }
 
-    await page.goto(`${origin}/dashboard`);
+    await page.goto(`${origin}/`);
     await waitForContinue('SESSION_READY');
     await page.reload();
     if ((await page.getByRole('heading', { name: 'Welcome back, Administrator' }).count()) === 0) {
@@ -791,7 +791,7 @@ try {
     ]) {
         assert.ok(auditText.includes(event), `audit history includes ${event} after the process restart`);
     }
-    await page.goto(`${origin}/dashboard`);
+    await page.goto(`${origin}/`);
 
     await page.goto(`${origin}/admin/users`);
     const ordinaryAdminRow = page.locator('tbody tr').nth(ordinaryRowIndex);
@@ -799,7 +799,7 @@ try {
     const recoveryInvitationField = page.getByRole('textbox', { name: 'One-time recovery invitation URL' });
     await recoveryInvitationField.waitFor();
     const recoveryInvitation = await recoveryInvitationField.inputValue();
-    const revokedSession = await ordinaryPage.goto(`${origin}/dashboard`);
+    const revokedSession = await ordinaryPage.goto(`${origin}/`);
     assert.equal(
         revokedSession?.url().endsWith('/login'),
         true,
@@ -821,7 +821,7 @@ try {
     await ordinaryPage.getByRole('alert').filter({ hasText: 'Unable to sign in' }).waitFor();
     await ordinaryPage.getByLabel('Password').fill('recovered ordinary password');
     await ordinaryPage.getByRole('button', { name: 'Sign in' }).click();
-    await ordinaryPage.waitForURL('**/dashboard');
+    await ordinaryPage.waitForURL('**/');
     await ordinaryPage.getByRole('heading', { name: 'Welcome back, Ordinary User' }).waitFor();
 
     await waitForContinue('DELETE_USER_READY');
@@ -841,7 +841,7 @@ try {
     await ordinaryPage.close();
 
     const mismatch = await page.evaluate(async () => {
-        const result = await fetch('/dashboard', {
+        const result = await fetch('/', {
             headers: { 'X-Inertia': 'true', 'X-Inertia-Version': 'stale', Accept: 'text/html, application/xhtml+xml' },
         });
         return result.status;
