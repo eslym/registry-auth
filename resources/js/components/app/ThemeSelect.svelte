@@ -4,6 +4,9 @@
 	import { mode } from '$lib/mode-watcher';
 	import { PaintBoardIcon, Moon02Icon, Sun03Icon } from '@hugeicons/core-free-icons';
 	import { IsMounted } from 'runed';
+	import type { ClassValue } from 'svelte/elements';
+
+	let { class: className = undefined }: { class?: ClassValue } = $props();
 
 	const icons = {
 		light: Sun03Icon,
@@ -17,7 +20,7 @@
 </script>
 
 <Select.Root type="single" bind:value={mode.user}>
-	<Select.Trigger>
+	<Select.Trigger class={className}>
 		<HugeiconsIcon {icon} />
 		<span class="sr-only">Change theme (currently using {mode.user ?? 'auto'} theme)</span>
 	</Select.Trigger>

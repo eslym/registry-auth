@@ -1,12 +1,11 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { Link, usePage } from '@inertiajs/svelte';
 	import type { Snippet } from 'svelte';
 	import { mode } from '$lib/mode-watcher';
+	import type { PageProps } from '@inertiajs/core';
 
 	let { children }: { children: Snippet } = $props();
-	const page = usePage<{
-		appName: string;
+	const page = usePage<PageProps & {
 		auth: { user: { name: string; email: string; administrator: boolean } | null };
 		flash: Record<string, unknown>;
 	}>();
