@@ -21,6 +21,7 @@ export default defineConfig(({ isSsrBuild }) => ({
 			$images: fileURLToPath(new URL('./resources/images', import.meta.url)),
 			$lib: fileURLToPath(new URL('./resources/js', import.meta.url)),
 			'@hugeicons/svelte': fileURLToPath(new URL('./resources/js/hugeicons', import.meta.url)),
+			'@inertiajs/core/server': fileURLToPath(new URL('./resources/js/ssr', import.meta.url)),
 			'mode-watcher': fileURLToPath(new URL('./resources/js/mode-watcher', import.meta.url))
 		}
 	},
@@ -32,6 +33,7 @@ export default defineConfig(({ isSsrBuild }) => ({
 		noExternal: true
 	},
 	build: {
+		minify: true,
 		rolldownOptions: {
 			output: {
 				codeSplitting: !isSsrBuild

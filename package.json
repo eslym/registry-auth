@@ -28,6 +28,7 @@
 		"@types/js-cookie": "^3.0.6",
 		"@types/node": "^22.20.8",
 		"bits-ui": "^2.20.0",
+		"bun-types": "^1.4.5",
 		"cn": "^0.5.0",
 		"concurrently": "^10.1.0",
 		"js-cookie": "^3.0.8",
