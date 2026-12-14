@@ -2,5 +2,9 @@
 	"files.associations": {
 		"*.css": "tailwindcss"
 	},
-	"tailwindCSS.classFunctions": ["cn", "tv"]
+	"tailwindCSS.classFunctions": ["cn", "tv"],
+	"[go]": {
+		"editor.defaultFormatter": "golang.go",
+		"editor.formatOnSave": true
+	}
 }
