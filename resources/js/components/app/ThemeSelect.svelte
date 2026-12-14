@@ -3,6 +3,7 @@
 	import * as Select from '$lib/components/ui/select';
 	import { mode } from '$lib/mode-watcher';
 	import { PaintBoardIcon, Moon02Icon, Sun03Icon } from '@hugeicons/core-free-icons';
+	import { IsMounted } from 'runed';
 
 	const icons = {
 		light: Sun03Icon,
@@ -10,7 +11,9 @@
 		auto: PaintBoardIcon
 	};
 
-	let icon = $derived(icons[mode.user ?? 'auto']);
+	const mounted = new IsMounted();
+
+	let icon = $derived(icons[mounted.current ? mode.user : 'auto']);
 </script>
 
 <Select.Root type="single" bind:value={mode.user}>

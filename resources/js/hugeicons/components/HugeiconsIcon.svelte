@@ -19,7 +19,18 @@
 
 	let { icon, size = 24, strokeWidth, absoluteStrokeWidth = false, ...restProps }: Props = $props();
 
-	const attrOverrides = $derived(calculateStrokeWidthProps(strokeWidth, absoluteStrokeWidth, size));
+	let attrOverrides = $derived(calculateStrokeWidthProps(strokeWidth, absoluteStrokeWidth, size));
+
+	let html = $derived(
+		icon
+			.map(
+				([tag, { key, ...attrs }]) =>
+					`<${tag} ${Object.entries({ ...attrs, ...attrOverrides })
+						.map(([k, v]) => `${camelToKebab(k)}="${v}"`)
+						.join(' ')}/>`
+			)
+			.join('')
+	);
 </script>
 
 <svg
@@ -30,10 +41,5 @@
 	fill="none"
 	{...restProps}
 >
-	{#each icon as [tag, { key, ...attrs }]}
-		{@const normalized = Object.fromEntries(
-			Object.entries(attrs).map(([k, v]) => [camelToKebab(k), v])
-		)}
-		<svelte:element this={tag} {...normalized} {...attrOverrides} />
-	{/each}
+	{@html html}
 </svg>

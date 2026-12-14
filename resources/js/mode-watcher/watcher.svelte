@@ -44,38 +44,7 @@
 		updateSystemTheme();
 	}
 
-	function init(
-		LIGHT: string,
-		DARK: string,
-		document: Document,
-		theme_key: string,
-		color_light: string,
-		color_dark: string
-	) {
-		const user = localStorage.getItem(theme_key);
-		const valid_user = user === DARK || user === LIGHT;
-		const use_dark = valid_user
-			? user === DARK
-			: window.matchMedia('(prefers-color-scheme: dark)').matches;
-		document.documentElement.classList[use_dark ? 'add' : 'remove']('dark');
-		(document.currentScript!.previousElementSibling as HTMLMetaElement).setAttribute(
-			'content',
-			use_dark ? color_dark : color_light
-		);
-	}
-
-	function build_init_script() {
-		const script = init.toString();
-		const arg_start = script.indexOf('(');
-		const arg_end = script.indexOf(')', arg_start);
-		const body_start = script.indexOf('{', arg_end);
-		const body_end = script.lastIndexOf('}');
-		const args = script.substring(arg_start, arg_end + 1);
-		const body = script.substring(body_start, body_end + 1);
-		return `${args}=>${body}`;
-	}
-
-	const init_script = `(${build_init_script()})('light', 'dark', document, '${user_theme_key}', '${theme_color_light}', '${theme_color_dark}');`;
+	const init_script = `(()=>{let C=document,u;try{u=localStorage.getItem('${user_theme_key}')}catch{}let c=u==='dark'||(u!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches);C.documentElement.classList.toggle('dark',c);C.currentScript.previousElementSibling?.setAttribute('content',c?'${theme_color_dark}':'${theme_color_light}');})();`;
 	const script_html = import.meta.env.SSR ? `<script>${init_script}\x3C/script>` : '';
 </script>
 
