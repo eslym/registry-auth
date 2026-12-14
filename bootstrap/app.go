@@ -102,6 +102,7 @@ func ConfigureCaddy() {
 func share(r *web.Request) (inertia.Props, error) {
 	return inertia.Props{
 		"appName":   config.From(r).App.Name,
+		"route":     r.Route().Name,
 		"status":    r.Session().Get("status"),
 		"auth.user": models.CurrentUser(r),
 	}, nil

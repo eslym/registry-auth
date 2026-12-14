@@ -1,6 +1,7 @@
 declare module '@inertiajs/core' {
 	export interface PageProps {
 		appName: string;
+		route: string;
 	}
 	export interface PageFlashData {
 		toast?: {
