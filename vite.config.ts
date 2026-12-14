@@ -12,12 +12,7 @@ export default defineConfig(({ isSsrBuild }) => ({
 			refresh: false,
 			detectTls: false
 		}),
-		inertia({
-			frameworks: {
-				package: '@inertiajs/svelte',
-				extensions: ['.svelte']
-			}
-		}),
+		inertia(),
 		svelte(),
 		tailwindcss()
 	],
