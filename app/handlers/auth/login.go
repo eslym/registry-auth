@@ -10,6 +10,7 @@ import (
 
 	"github.com/eslym/registry-auth/app/actions"
 	"github.com/eslym/registry-auth/app/events"
+	"github.com/eslym/registry-auth/app/utils/toast"
 )
 
 type StartLoginInput struct {
@@ -46,12 +47,13 @@ func FinishLogin(r *web.Request) *web.Response {
 	r.Session().Put("opaque_confirmed_user", user.ID)
 	r.Session().Put("opaque_confirmed_at", date.Now(r).Unix())
 	r.Session().Put("opaque_auth_generation", user.AuthGeneration)
+
 	inertia.ClearHistory(r)
-	inertia.Flash(r, "toast", map[string]string{
-		"type":        "success",
-		"title":       "Signed in successfully.",
-		"description": "Welcome back! " + user.Name,
-	})
+
+	toast.Success("Signed in successfully.").
+		SetDescription("Welcome back! " + user.Name).
+		Flash(r)
+
 	return web.Redirect("/")
 }
 
@@ -60,7 +62,11 @@ func Logout(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	inertia.ClearHistory(r)
-	inertia.Flash(r, "notification", "You have been signed out.")
+
+	toast.Success("Signed out successfully.").
+		SetDescription("You have been signed out.").
+		Flash(r)
+
 	return web.Redirect("/login")
 }
 
